@@ -1,6 +1,6 @@
 ---
 title: Async data and errors
-description: Load data with resource, show a fallback with suspense while it loads, keep the old data during reloads, and replace a failed part of the page with error_boundary.
+description: Load data with resource, show a fallback with suspense while it loads, keep the old data during reloads, show optimistic values while an action runs, and replace a failed part of the page with error_boundary.
 ---
 
 Pages wait for things: a user profile from an API, search results, a file read from IndexedDB. `active` gives that waiting a shape: a **resource** holds data loaded asynchronously, **suspense** shows a fallback until the data of a view is there, and an **error boundary** shows something else when a part of the page fails. The ideas come from Solid (`createResource`, `<Suspense>`, `<ErrorBoundary>`) and React (Suspense, error boundaries, transitions).
@@ -45,6 +45,8 @@ fn profile(id: State<u32>) -> Element {
 | --- | --- |
 | `get()` / `with(f)` | The latest value (`None` before the first one); reading it subscribes the view. |
 | `loading()` | Whether a load is in progress, the first one or a reload. |
+| `is_pending()` | Whether a reload is in progress **while a value is shown** (not the first load). |
+| `latest()` | The latest value, kept during reloads: the same as `get()`, named for stale-while-revalidate views. |
 | `refetch()` | Loads again with the current source: a "Refresh" or "Retry" button. |
 | `set(value)` | Replaces the value at once, for an optimistic update. |
 | `state()` | The `State<Option<T>>` holding the value, for a `memo` or a `watch`. |
@@ -79,16 +81,17 @@ On the server, each render has its own cache, so one visitor's data never reache
 
 ## Keeping the old data during a reload
 
-While a reload runs, the previous value stays readable: the page keeps showing it instead of flashing back to "Loading…". Show a discreet indicator with `loading()`, as React's `useTransition` does:
+While a reload runs, the previous value stays readable: the page keeps showing it instead of flashing back to "Loading…" (`latest()` says it in the code; `get()` does the same). Show a discreet indicator with `is_pending()`, as Solid 2.0's `isPending` and React's `useTransition` do:
 
 ```rust
 fn results(query: State<String>) -> Element {
     let found = resource(move || query.get(), |q| async move { vec![format!("Result for {q}")] });
     div()
-        .class_if("dimmed", move || found.loading())
+        .class_if("dimmed", move || found.is_pending())
+        .attr_dyn("aria-busy", move || found.loading().to_string())
         .children_dyn(move || {
             found
-                .get()
+                .latest()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|r| p().text(r).into())
@@ -96,6 +99,50 @@ fn results(query: State<String>) -> Element {
         })
 }
 ```
+
+The two flags differ on the first load:
+
+| | first load | reload with a value shown |
+| --- | --- | --- |
+| `loading()` | `true` | `true` |
+| `is_pending()` | `false` (that is `suspense`'s job, or `get().is_none()`) | `true` |
+
+So a view inside a `suspense` never dims its own fallback: `is_pending()` is only `true` when there is something on screen to dim.
+
+## Optimistic values: optimistic
+
+A "Like" button should count the like at once, not after the server answered; if the request fails, the count goes back. `optimistic(state)` wraps the `State` holding the real value; `run(change, action)` applies a **tentative** change at once and starts the action, a future. While it runs, the `Optimistic` reads as the real value with the change; when it ends, successful or not, the change is dropped. This is React 19's `useOptimistic` and Solid 2.0's `createOptimistic`.
+
+```rust
+async fn like(post: u32) -> Result<u32, String> {
+    // In the browser: gloo-net, reqwest or web-sys's fetch.
+    Ok(42)
+}
+
+fn like_button(post: u32, likes: State<u32>) -> Element {
+    let shown = optimistic(likes);
+    button()
+        .on_click(move |_| {
+            shown.run(|n| *n += 1, async move {
+                // The action writes the confirmed value; on failure, nothing to undo.
+                if let Ok(n) = like(post).await
+                    && likes.is_alive()
+                {
+                    likes.set(n);
+                }
+            })
+        })
+        .class_if("saving", move || shown.is_pending())
+        .text_dyn(move || format!("♥ {}", shown.get()))
+}
+```
+
+- `get()` / `with(f)`: the value to show, the real one with the tentative changes. `is_pending()`: an action is running. `state()`: the real `State`.
+- The change is a closure, replayed on the real value whenever it changes while the action runs: a like added while the counter reloads stays added. Several actions can overlap; each drops its own change.
+- The action's last writes and the end of its change are made together (one `batch`): the view never shows the like counted twice. A future that is already done never shows its change.
+- Call `run` from an event handler: in the browser the future runs on the event loop, like a `use_mutation`.
+
+For data from [`use_query`](#shared-queries-use-query-and-use-mutation), the cache has its own optimistic updates, shared by every component showing the key: `set_query_data(key, value)` or `Query::set` before `mutation.mutate(input)`, then `invalidates` reloads the truth. `optimistic` is the small general version, for any `State`.
 
 ## suspense
 

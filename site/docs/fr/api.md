@@ -84,6 +84,8 @@ Un élément HTML en cours de construction, créé par une [fonction de balise](
 | `pub fn style(self, style: impl Into<Str>) -> Self` | `style="…"` (remplace un style précédent). |
 | `pub fn style_dyn(self, property: &'static str, f: impl Fn() -> String + 'static) -> Self` | Une propriété CSS recalculée à partir d'états, ajoutée au `style` posé avant ; une valeur vide l'omet. Un `style` posé après la remplace. |
 | `pub fn href(self, href: impl Into<Str>) -> Self` | `href="…"` (remplace un href précédent). |
+| `pub fn command_for(self, id: impl Into<Str>, command: Command) -> Self` | `commandfor="id" command="…"` : le bouton exécute `command` sur l'élément `id` sans script. Panique sur une commande personnalisée sans `--`. Voir [Événements](../events/#dialogues-et-popovers-sans-code-les-commandes). |
+| `pub fn popover(self, kind: Popover) -> Self` | `popover="auto"`, `"manual"` ou `"hint"`. |
 
 **Contenu**
 
@@ -108,6 +110,7 @@ Un élément HTML en cours de construction, créé par une [fonction de balise](
 | `pub fn on_input(self, handler: impl Fn(Event) + 'static) -> Self` | `on("input", …)`. |
 | `pub fn on_submit(self, handler: impl Fn(Event) + 'static) -> Self` | `on("submit", …)` qui appelle d'abord `prevent_default`. |
 | `pub fn on_key(self, key: &'static str, handler: impl Fn(Event) + 'static) -> Self` | Écouteur `keydown` appelé seulement pour `key` (`"Enter"`, `"Escape"`…). |
+| `pub fn on_command(self, command: Command, handler: impl Fn(Event) + 'static) -> Self` | Écouteur `command` appelé seulement pour `command` (envoyée par un bouton `command_for`). Panique sur une commande personnalisée sans `--`. |
 | `pub fn on_mount(self, f: impl Fn(&Dom) + 'static) -> Self` | Exécute `f` avec l'élément du DOM une fois celui-ci présent dans la page. |
 | `pub fn transition(self, name: &'static str, when: impl Fn() -> bool + 'static) -> Self` | Affiché tant que `when` est vrai, caché (`hidden`) sinon, avec les classes `{name}-enter-*` / `{name}-leave-*` pendant chaque changement ; le serveur rend `hidden` quand c'est faux. Voir [Composants](../components/#transitions). |
 | `pub fn transition_in(self, name: &'static str) -> Self` | Joue `{name}-enter-*` quand l'élément est ajouté à la page (pas à l'hydratation). |
@@ -203,6 +206,14 @@ pub fn memo<T: Clone + PartialEq + 'static>(f: impl Fn() -> T + 'static) -> Stat
 
 Un état qui contient `f()`, recalculé quand les états lus par `f` changent — avant l'exécution des effets qui le lisent, et seulement si une entrée a vraiment changé — et écrit seulement si le résultat diffère. Sur le serveur, il garde la valeur calculée à sa création.
 
+### linked
+
+```rust
+pub fn linked<T: PartialEq + 'static>(source: impl Fn() -> T + 'static) -> State<T>
+```
+
+Un état qui vaut `source()` et qu'on peut aussi écrire : une écriture est gardée jusqu'à ce qu'un état lu par `source` change, puis l'état prend la nouvelle valeur calculée (ses lecteurs ne sont prévenus que si elle diffère). Le plus récent des deux gagne. Côté serveur, il commence à `source()` et garde ce qu'on y écrit. Voir [État](../state/#une-valeur-derivee-modifiable-linked).
+
 ### untrack
 
 ```rust
@@ -277,10 +288,29 @@ Charge `fetch(source())` et recharge quand `source` change ; un résultat plus a
 | --- | --- |
 | `pub fn get(self) -> Option<T>` (`T: Clone`) | La dernière valeur, `None` avant la première. |
 | `pub fn with<R>(self, f: impl FnOnce(Option<&T>) -> R) -> R` | La lit par référence. |
-| `pub fn loading(self) -> bool` | Si un chargement est en cours. |
+| `pub fn loading(self) -> bool` | Si un chargement est en cours (le premier ou un rechargement). |
+| `pub fn is_pending(self) -> bool` | Si un rechargement est en cours alors qu'une valeur est affichée ; `false` pendant le premier chargement. |
+| `pub fn latest(self) -> Option<T>` (`T: Clone`) | La dernière valeur, gardée pendant les rechargements (comme `get`). |
 | `pub fn refetch(self)` | Recharge avec la source actuelle. |
 | `pub fn set(self, value: T)` | Remplace la valeur tout de suite (mise à jour optimiste). |
 | `pub fn state(self) -> State<Option<T>>` | L'état qui contient la valeur. |
+
+### optimistic et Optimistic
+
+```rust
+pub fn optimistic<T: 'static>(base: State<T>) -> Optimistic<T>
+
+pub struct Optimistic<T> { /* … */ } // Copy
+```
+
+`base` vu avec les changements provisoires des actions encore en cours. Voir [Données asynchrones](../async-data/#valeurs-optimistes-optimistic).
+
+| Méthode (`T: Clone`) | Description |
+| --- | --- |
+| `pub fn run<F>(self, change: impl Fn(&mut T) + 'static, action: F)` (`F: Future<Output = ()> + 'static`) | Applique `change` tout de suite et lance `action` ; le changement est abandonné quand elle se termine, dans le même batch que ses dernières écritures. |
+| `pub fn get(self) -> T` / `pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R` | La valeur à afficher : `base` avec les changements rejoués dessus. |
+| `pub fn is_pending(self) -> bool` | Si une action tourne. |
+| `pub fn state(self) -> State<T>` | `base`. |
 
 ### suspense
 
@@ -406,6 +436,21 @@ Un événement DOM passé aux gestionnaires. Implémente `Debug` et `Clone`.
 | `pub fn raw(&self) -> &web_sys::Event` | L'événement sous-jacent. Uniquement avec `client`. |
 | `pub fn stop_propagation(&self)` | Empêche l'événement d'atteindre les éléments parents. |
 | `pub fn checked(&self) -> bool` | Si la case à cocher ou le bouton radio qui a déclenché l'événement est coché ; `false` sinon. |
+| `pub fn command(&self) -> String` | La commande d'un événement `command` (`"show-modal"`, `"--rotate"`…) ; vide sinon et côté serveur. |
+
+### Command et Popover
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Command { ShowModal, Close, RequestClose, TogglePopover, ShowPopover, HidePopover, Custom(Str) }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Popover { #[default] Auto, Manual, Hint }
+```
+
+Les commandes de `Element::command_for` / `on_command` (`show-modal`, `close`, `request-close`, `toggle-popover`, `show-popover`, `hide-popover`, ou un nom personnalisé qui commence par `--`) et les sortes de `Element::popover`. `Command::custom(name)` construit un `Custom` et panique sans `--` ; `Command::as_str` donne la valeur de l'attribut.
 
 ### Dom
 
@@ -629,6 +674,17 @@ pub enum Hydrate { #[default] Load, Idle, Visible, Media(Str), Interaction }
 ```
 
 Comme `island`, hydraté quand `when` le dit : tout de suite, quand le navigateur est inoccupé, quand il est visible, tant qu'une media query correspond, ou à la première interaction. Ajoute `data-hydrate="idle|visible|media:…|interaction"` (rien pour `Load`). Voir [Îlots](../islands/#quand-les-ilots-s-hydratent).
+
+### server_island, server_island_with et server_island_script
+
+```rust
+pub fn server_island(src: impl Into<Str>, fallback: impl Into<Node>) -> Node
+pub fn server_island_with(src: impl Into<Str>, fallback: impl Into<Node>, when: Hydrate) -> Node
+pub fn server_island_script() -> &'static str
+pub const SERVER_ISLAND_TAG: &str = "active-server-island";
+```
+
+Écrit `<active-server-island data-src="src">fallback</active-server-island>` (plus `data-load="…"` pour un `when` autre que `Load`). Une fois la page analysée, un script inline récupère `src` (même origine, `credentials: "same-origin"`, `Accept: text/html`) et remplace l'élément par le HTML renvoyé ; en cas d'échec, le repli reste. `Document::render` et `ssr::stream` ajoutent le script aux pages qui ont un îlot serveur ; `server_island_script()` en est le texte, toujours le même (pour un hash CSP). Voir [Îlots](../islands/#ilots-serveur-les-parties-personnelles-d-une-page-en-cache).
 
 ### IslandFn
 

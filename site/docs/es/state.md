@@ -109,6 +109,42 @@ let names = memo(move || positions.with(|p| p.iter().map(|(n, _)| *n).collect::<
 let menu = select().children_dyn(move || names.get().into_iter().map(|n| option().text(n).into()).collect());
 ```
 
+## Un valor derivado que se puede cambiar: linked
+
+Algunos valores se calculan a partir de otros **y** los elige el visitante: la talla elegida de un producto (la primera, hasta que el visitante elija otra), una cantidad (1 de nuevo en otro producto), la página de una búsqueda (1 de nuevo con una nueva consulta), un borrador inicializado con lo guardado. `linked(source)` devuelve un `State` que empieza en `source()`, toma cualquier valor dado a `set` y vuelve a `source()` en cuanto cambia un estado leído por `source`. Es el `linkedSignal` de Angular y el `$derived` modificable de Svelte 5.
+
+```rust
+use active::prelude::*;
+
+#[derive(Clone, PartialEq)]
+struct Product {
+    name: String,
+    sizes: Vec<&'static str>,
+}
+
+fn size_picker(product: State<Product>) -> Element {
+    // La primera talla del producto, hasta que el visitante elija otra;
+    // de nuevo la primera cuando cambia el producto.
+    let size = linked(move || product.with(|p| p.sizes[0]));
+    div().children_dyn(move || {
+        product.with(|p| p.sizes.clone()).into_iter().map(|s| {
+            button()
+                .class_if("selected", move || size.get() == s)
+                .on_click(move |_| size.set(s))
+                .text(s)
+                .into()
+        }).collect()
+    })
+}
+```
+
+- Es un `State` normal: `get`, `with`, `set`, `update`, `Copy`, se puede pasar a otros componentes.
+- Gana el último cambio: un `set` hecho después de que cambie la fuente se conserva, aunque nada haya leído el estado entretanto.
+- Como con un `memo`, sus lectores solo reciben aviso si el valor cambia de verdad (`PartialEq`).
+- En el servidor los efectos no se ejecutan: el estado empieza en `source()` y conserva lo que se le escribe.
+
+Sin `linked`, el mismo comportamiento necesita un `use_state` y un `watch` que lo reinicie, y lo que lee ambos puede ejecutarse una vez con la elección antigua antes del reinicio.
+
 ## Listas y condiciones que cambian
 
 `.children_dyn(f)` agrega una **región dinámica** a un elemento: `f` devuelve los nodos que hay que mostrar y, cada vez que cambia un estado que leyó, la región se reconstruye. Los hijos añadidos antes o después de la región se quedan donde están. `fragment_dyn(f)` crea la misma región como un nodo independiente.

@@ -109,6 +109,42 @@ let names = memo(move || positions.with(|p| p.iter().map(|(n, _)| *n).collect::<
 let menu = select().children_dyn(move || names.get().into_iter().map(|n| option().text(n).into()).collect());
 ```
 
+## Une valeur dérivée modifiable : linked
+
+Certaines valeurs sont calculées à partir d'autres **et** choisies par le visiteur : la taille choisie d'un produit (la première, jusqu'à ce que le visiteur en prenne une autre), une quantité (1 de nouveau sur un autre produit), la page d'une recherche (1 de nouveau pour une nouvelle requête), un brouillon initialisé avec ce qui a été enregistré. `linked(source)` renvoie un `State` qui commence à `source()`, prend toute valeur donnée à `set`, et revient à `source()` dès qu'un état lu par `source` change. C'est le `linkedSignal` d'Angular et le `$derived` modifiable de Svelte 5.
+
+```rust
+use active::prelude::*;
+
+#[derive(Clone, PartialEq)]
+struct Product {
+    name: String,
+    sizes: Vec<&'static str>,
+}
+
+fn size_picker(product: State<Product>) -> Element {
+    // La première taille du produit, jusqu'à ce que le visiteur en choisisse une autre ;
+    // de nouveau la première quand le produit change.
+    let size = linked(move || product.with(|p| p.sizes[0]));
+    div().children_dyn(move || {
+        product.with(|p| p.sizes.clone()).into_iter().map(|s| {
+            button()
+                .class_if("selected", move || size.get() == s)
+                .on_click(move |_| size.set(s))
+                .text(s)
+                .into()
+        }).collect()
+    })
+}
+```
+
+- C'est un `State` ordinaire : `get`, `with`, `set`, `update`, `Copy`, à passer à d'autres composants.
+- Le dernier changement gagne : un `set` fait après le changement de la source est gardé, même si rien n'a lu l'état entre-temps.
+- Comme pour un `memo`, ses lecteurs ne sont prévenus que si la valeur change vraiment (`PartialEq`).
+- Côté serveur, les effets ne tournent pas : l'état commence à `source()` et garde ce qu'on y écrit.
+
+Sans `linked`, le même comportement demande un `use_state` et un `watch` qui le remet à zéro, et ce qui lit les deux peut tourner une fois avec l'ancien choix avant la remise à zéro.
+
 ## Listes et conditions qui changent
 
 `.children_dyn(f)` ajoute une **région dynamique** à un élément : `f` renvoie les nœuds à afficher, et chaque fois qu'un état qu'elle a lu change, la région est reconstruite. Les enfants ajoutés avant ou après la région restent en place. `fragment_dyn(f)` crée la même région sous forme de nœud autonome.

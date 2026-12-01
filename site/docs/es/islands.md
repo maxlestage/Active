@@ -1,6 +1,6 @@
 ---
 title: Islas
-description: Añade interactividad a una página renderizada en el servidor con islas WebAssembly: decláralas, pásales props, hidrátalas en el navegador y evita discrepancias.
+description: Añade interactividad a una página renderizada en el servidor con islas WebAssembly: decláralas, pásales props, hidrátalas en el navegador, evita discrepancias y pide las partes propias de cada visitante de una página en caché con las islas de servidor.
 ---
 
 Una isla es una parte interactiva de una página renderizada en el servidor: un contador, un cuadro de búsqueda, un configurador de productos. El servidor la renderiza a HTML como el resto de la página y la marca. En el navegador, el bundle de WebAssembly encuentra las partes marcadas y solo hace interactivas esas. Todo lo que queda fuera de las islas sigue siendo HTML simple y no cuesta nada.
@@ -186,6 +186,40 @@ Un `Seo` dentro de la vista de una isla se fusiona en el head de la página en e
 ## Las islas son independientes
 
 Cada isla tiene sus propios estados, creados al hidratarse, y vive tanto como la página. Dos islas no pueden compartir un estado. Si dos partes de la página deben reaccionar la una a la otra (un filtro y una lista), conviértelas en una sola isla. Para datos que deban sobrevivir a una recarga de la página, usa el almacenamiento del navegador desde un [efecto](../state/#efectos).
+
+## Islas de servidor: las partes personales de una página en caché
+
+Las islas aportan **código** a una página estática. Las islas de servidor le aportan **HTML propio de cada visitante**: el carrito en la cabecera, el avatar, «Sesión iniciada como Ada», los precios del país del visitante. Con ellas, la página en sí es la misma para todos, así que una CDN puede guardarla en caché y servirla al instante, y solo las pequeñas partes personales se renderizan para cada visitante, una vez cargada la página. Son las server islands de Astro (`server:defer`) y los huecos dinámicos del Partial Prerendering de Next.js.
+
+```rust
+use active::prelude::*;
+use active::server_island;
+
+fn site_header() -> Element {
+    header()
+        .child(a().href("/").text("Tienda"))
+        // El respaldo: lo que muestra la página en caché, y lo que queda si la petición falla.
+        .child(server_island("/fragments/cart", a().href("/cart").text("Carrito")))
+}
+```
+
+El servidor escribe el respaldo dentro de un elemento `<active-server-island data-src="/fragments/cart">`. Una vez analizada la página, un pequeño script inline pide `/fragments/cart` y sustituye el elemento por el HTML devuelto. Sin WebAssembly: una página que solo tiene islas de servidor no carga el bundle.
+
+La ruta detrás de `src` renderiza el fragmento para el visitante que lo pide, con sus cookies. Su cuerpo es solo HTML, sin documento: `Node::render`.
+
+```rust
+// Con el enrutado de tu servidor: GET /fragments/cart, `Cache-Control: private, no-store`.
+fn cart_fragment(items: usize) -> String {
+    Node::from(a().href("/cart").text(format!("Carrito ({items})"))).render()
+}
+```
+
+- **Solo el mismo origen.** `src` es una ruta de tu sitio; el script rechaza otro origen, envía las cookies del visitante (`credentials: "same-origin"`) y `Accept: text/html`.
+- **El respaldo es contenido real.** Los visitantes sin JavaScript, los robots y una petición que falla (error de red, un estado distinto de 2xx) lo conservan: hazlo útil, un enlace «Carrito» mejor que una caja vacía. Mientras dura la petición, el elemento lleva `aria-busy="true"`.
+- **Los fragmentos son HTML simple**: los enlaces y los formularios funcionan; los scripts que contienen no se ejecutan. Pon las islas de servidor fuera de las islas: una isla se hidrata sobre el HTML que envió el servidor.
+- **Cuándo**: `server_island_with(src, fallback, Hydrate::Visible)` pide el fragmento cuando el elemento entra en pantalla (recomendaciones al final de una página); `Idle`, `Media(query)` e `Interaction` funcionan como en las islas.
+- **Estilo**: `<active-server-island>` es un elemento inline; dale `display: block` en tu CSS si el respaldo es un bloque. El fragmento lo sustituye por completo.
+- **El script solo se añade cuando hace falta.** `Document::render` (y `ssr::stream`) lo ponen en el `<head>` solo si la página contiene una isla de servidor. Su texto nunca cambia, así que una Content-Security-Policy puede permitirlo por su hash: `active::server_island_script()` lo devuelve (el texto entre `<script>` y `</script>`), y `active::SERVER_ISLAND_TAG` es el nombre del elemento.
 
 ## ¿Islas o aplicación del lado del cliente?
 

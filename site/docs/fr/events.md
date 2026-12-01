@@ -1,6 +1,6 @@
 ---
 title: Événements et formulaires
-description: Gérez clics, saisie, touches et envois de formulaires avec on, on_click et on_input, créez des formulaires contrôlés et accédez au DOM avec on_mount et web-sys.
+description: Gérez clics, saisie, touches et envois de formulaires avec on, on_click et on_input, créez des formulaires contrôlés, ouvrez dialogues et popovers sans code et accédez au DOM avec on_mount et web-sys.
 ---
 
 Les gestionnaires d'événements rendent une vue interactive : un clic met à jour un état, la saisie filtre une liste, l'envoi d'un formulaire transmet des données. Les gestionnaires sont des closures Rust attachées avec `.on(...)`. Ils s'exécutent dans le navigateur une fois la vue [hydratée](../islands/) ou [montée](../client-app/) ; sur le serveur, ils sont acceptés puis ignorés, si bien que le même composant compile des deux côtés.
@@ -37,6 +37,7 @@ Un gestionnaire est n'importe quelle closure `Fn(Event)`. Comme elle est `Fn` (e
 | `e.stop_propagation()` | empêche l'événement d'atteindre les écouteurs des éléments parents |
 | `e.checked()` | si la case à cocher ou le bouton radio qui a déclenché l'événement est coché (`false` sinon) |
 | `e.current_target()` | l'élément auquel l'écouteur est attaché, sous forme d'`Option<Dom>` |
+| `e.command()` | la commande d'un événement `command` : `"show-modal"`, `"--rotate"`… (`""` sinon ; voir [les commandes](#dialogues-et-popovers-sans-code-les-commandes)) |
 | `e.raw()` | le `web_sys::Event` sous-jacent (fonctionnalité `client` uniquement) |
 
 `Dom` est `web_sys::Element` dans le navigateur et un simple substitut vide sur le serveur, où `current_target()` renvoie `None`.
@@ -217,6 +218,77 @@ fn chat() -> Element {
 }
 ```
 
+## Dialogues et popovers sans code : les commandes
+
+Ouvrir un dialogue, un menu ou une infobulle demandait un script. Les navigateurs le font maintenant avec le HTML seul : un bouton avec `commandfor` et `command` agit sur l'élément dont il nomme l'id, et un élément avec `popover` s'affiche au-dessus de la page et se ferme avec Échap ou un clic à l'extérieur. Ces **invoker commands** et ces **popovers** sont Baseline dans tous les grands navigateurs (Chrome 135, Firefox 144, Safari 26.2) : une page rendue côté serveur les obtient sans aucun script, avant que le WebAssembly soit chargé et sans lui. `active` écrit les attributs avec des méthodes typées :
+
+```rust
+use active::prelude::*;
+
+fn delete_file() -> Element {
+    div()
+        .child(button().command_for("confirm", Command::ShowModal).text("Supprimer…"))
+        .child(
+            dialog()
+                .id("confirm")
+                .child(p().text("Supprimer ce fichier ?"))
+                .child(
+                    form()
+                        .attr("method", "post")
+                        .attr("action", "/files/7/delete")
+                        .child(button().text("Supprimer")),
+                )
+                .child(button().command_for("confirm", Command::Close).text("Annuler")),
+        )
+}
+
+fn menu() -> Element {
+    nav()
+        .child(button().command_for("menu", Command::TogglePopover).text("Menu"))
+        .child(
+            ul().id("menu")
+                .popover(Popover::Auto)
+                .child(li().child(a().href("/docs").text("Docs"))),
+        )
+}
+```
+
+| `Command` | `command` | Sur |
+| --- | --- | --- |
+| `ShowModal` | `show-modal` | un `<dialog>` : l'ouvre en modale (la page derrière est inerte, le focus entre puis revient) |
+| `Close` | `close` | un `<dialog>` : le ferme |
+| `RequestClose` | `request-close` | un `<dialog>` : lui demande de se fermer, en déclenchant d'abord un événement `cancel` annulable, comme Échap |
+| `TogglePopover`, `ShowPopover`, `HidePopover` | `toggle-popover`, `show-popover`, `hide-popover` | un popover |
+| `Command::custom("--nom")` | `--nom` | tout élément : le navigateur déclenche seulement un événement `command` (voir plus bas) |
+
+| `Popover` | `popover` | Comportement |
+| --- | --- | --- |
+| `Auto` | `auto` | fermeture légère : un clic à l'extérieur ou Échap le ferme, et ouvrir un autre popover `auto` le ferme (menus, sélecteurs) |
+| `Manual` | `manual` | ouvert et fermé seulement par ses boutons ou votre code (toasts, panneaux) |
+| `Hint` | `hint` | une infobulle : fermeture légère, mais l'ouvrir laisse ouverts les popovers `auto` (les navigateurs sans `hint` le traitent comme `manual`) |
+
+Les commandes personnalisées commencent par `--` (les navigateurs ignorent toute autre commande inconnue, donc `active` panique à la construction de la vue plutôt que de livrer un bouton qui ne fait rien). Dans le navigateur, la cible reçoit un événement `command` : traitez-le avec `on_command`, et lisez la commande avec `e.command()` :
+
+```rust
+use active::prelude::*;
+
+fn photo() -> Element {
+    let angle = use_state(0);
+    div()
+        .child(button().command_for("photo", Command::custom("--rotate")).text("Tourner"))
+        .child(
+            img()
+                .id("photo")
+                .attr("src", "/cat.jpg")
+                .attr("alt", "Un chat")
+                .on_command(Command::custom("--rotate"), move |_| angle.update(|a| *a += 90))
+                .style_dyn("rotate", move || format!("{}deg", angle.get())),
+        )
+}
+```
+
+`on_command` voit aussi les commandes intégrées, avant que le navigateur agisse : `e.prevent_default()` les annule (garder un dialogue ouvert tant qu'un formulaire a des modifications non enregistrées). Les ids et les noms de commande sont échappés comme tout attribut. Le bouton et sa cible doivent être dans la même page ; une commande personnalisée demande que la cible soit hydratée (dans un îlot ou une application côté client), les commandes intégrées ne demandent rien.
+
 ## Accéder au DOM
 
 ### on_mount
@@ -304,7 +376,7 @@ Il faut pour cela `wasm-bindgen-futures = "0.4"` et les fonctionnalités web-sys
 ## Validation et résultats asynchrones
 
 - Pour vérifier des champs (obligatoire, email, longueur…) et afficher une erreur par champ, voir [Formulaires et validation](../forms/).
-- Pour charger des données, afficher un repli pendant le chargement et gérer les échecs, préférez `resource`, `suspense` et `error_boundary` aux futures écrits à la main : voir [Données asynchrones et erreurs](../async-data/).
+- Pour charger des données, afficher un repli pendant le chargement et gérer les échecs, préférez `resource`, `suspense` et `error_boundary` aux futures écrits à la main, et `optimistic` pour montrer le résultat d'une action avant sa confirmation : voir [Données asynchrones et erreurs](../async-data/).
 
 ## Liens
 

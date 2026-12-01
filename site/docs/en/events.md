@@ -1,6 +1,6 @@
 ---
 title: Events and forms
-description: Handle clicks, typing, keys and form submissions with on, on_click and on_input, build controlled forms, and reach the DOM with on_mount and web-sys.
+description: Handle clicks, typing, keys and form submissions with on, on_click and on_input, build controlled forms, open dialogs and popovers with no code, and reach the DOM with on_mount and web-sys.
 ---
 
 Event handlers make a view interactive: a click updates a state, typing filters a list, submitting a form sends data. Handlers are Rust closures attached with `.on(...)`. They run in the browser once the view is [hydrated](../islands/) or [mounted](../client-app/); on the server they are accepted and ignored, so the same component compiles for both.
@@ -37,6 +37,7 @@ A handler is any `Fn(Event)` closure. Because it is `Fn` (it may run many times)
 | `e.stop_propagation()` | stops the event from reaching the listeners of the parent elements |
 | `e.checked()` | whether the checkbox or radio button that fired the event is checked (`false` otherwise) |
 | `e.current_target()` | the element the listener is attached to, as an `Option<Dom>` |
+| `e.command()` | the command of a `command` event: `"show-modal"`, `"--rotate"`… (`""` otherwise; see [commands](#dialogs-and-popovers-without-code-commands)) |
 | `e.raw()` | the underlying `web_sys::Event` (feature `client` only) |
 
 `Dom` is `web_sys::Element` in the browser and an empty placeholder on the server, where `current_target()` returns `None`.
@@ -217,6 +218,77 @@ fn chat() -> Element {
 }
 ```
 
+## Dialogs and popovers without code: commands
+
+Opening a dialog, a menu or a tooltip used to need a script. Browsers now do it from HTML alone: a button with `commandfor` and `command` acts on the element whose id it names, and an element with `popover` is shown above the page and closed by Escape or a click outside. These **invoker commands** and **popovers** are Baseline in every major browser (Chrome 135, Firefox 144, Safari 26.2), so a server-rendered page gets them with zero script, before the WebAssembly has loaded and without it. `active` writes the attributes with typed methods:
+
+```rust
+use active::prelude::*;
+
+fn delete_file() -> Element {
+    div()
+        .child(button().command_for("confirm", Command::ShowModal).text("Delete…"))
+        .child(
+            dialog()
+                .id("confirm")
+                .child(p().text("Delete this file?"))
+                .child(
+                    form()
+                        .attr("method", "post")
+                        .attr("action", "/files/7/delete")
+                        .child(button().text("Delete")),
+                )
+                .child(button().command_for("confirm", Command::Close).text("Cancel")),
+        )
+}
+
+fn menu() -> Element {
+    nav()
+        .child(button().command_for("menu", Command::TogglePopover).text("Menu"))
+        .child(
+            ul().id("menu")
+                .popover(Popover::Auto)
+                .child(li().child(a().href("/docs").text("Docs"))),
+        )
+}
+```
+
+| `Command` | `command` | On |
+| --- | --- | --- |
+| `ShowModal` | `show-modal` | a `<dialog>`: opens it as a modal (the page behind is inert, the focus moves in and comes back) |
+| `Close` | `close` | a `<dialog>`: closes it |
+| `RequestClose` | `request-close` | a `<dialog>`: asks it to close, firing a cancelable `cancel` event first, like Escape |
+| `TogglePopover`, `ShowPopover`, `HidePopover` | `toggle-popover`, `show-popover`, `hide-popover` | a popover |
+| `Command::custom("--name")` | `--name` | any element: the browser only fires a `command` event (see below) |
+
+| `Popover` | `popover` | Behaviour |
+| --- | --- | --- |
+| `Auto` | `auto` | light dismiss: a click outside or Escape closes it, and opening another `auto` popover closes it (menus, pickers) |
+| `Manual` | `manual` | opened and closed only by its buttons or your code (toasts, panels) |
+| `Hint` | `hint` | a tooltip: light dismiss, but opening it leaves the `auto` popovers open (browsers without `hint` treat it as `manual`) |
+
+Custom commands start with `--` (browsers ignore any other unknown command, so `active` panics when the view is built rather than shipping a button that does nothing). In the browser, the target receives a `command` event: handle it with `on_command`, and read the command with `e.command()`:
+
+```rust
+use active::prelude::*;
+
+fn photo() -> Element {
+    let angle = use_state(0);
+    div()
+        .child(button().command_for("photo", Command::custom("--rotate")).text("Rotate"))
+        .child(
+            img()
+                .id("photo")
+                .attr("src", "/cat.jpg")
+                .attr("alt", "A cat")
+                .on_command(Command::custom("--rotate"), move |_| angle.update(|a| *a += 90))
+                .style_dyn("rotate", move || format!("{}deg", angle.get())),
+        )
+}
+```
+
+`on_command` also sees built-in commands, before the browser acts: `e.prevent_default()` cancels them (keep a dialog open while a form has unsaved changes). The ids and command names are escaped like any attribute. The button and its target must be in the same page; a custom command needs the target to be hydrated (in an island or a client-side app), the built-in ones need nothing.
+
 ## Reaching the DOM
 
 ### on_mount
@@ -304,7 +376,7 @@ This needs `wasm-bindgen-futures = "0.4"` and the web-sys features `Response` an
 ## Validation and async results
 
 - To check fields (required, email, length…) and show an error per field, see [Forms and validation](../forms/).
-- To load data, show a fallback while it loads and handle failures, prefer `resource`, `suspense` and `error_boundary` to hand-written futures: see [Async data and errors](../async-data/).
+- To load data, show a fallback while it loads and handle failures, prefer `resource`, `suspense` and `error_boundary` to hand-written futures, and `optimistic` to show the result of an action before it is confirmed: see [Async data and errors](../async-data/).
 
 ## Links
 

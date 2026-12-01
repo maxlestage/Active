@@ -1,6 +1,6 @@
 ---
 title: Islands
-description: Make parts of a server-rendered page interactive with WebAssembly islands: declare them, pass props, hydrate them in the browser and avoid mismatches.
+description: Make parts of a server-rendered page interactive with WebAssembly islands: declare them, pass props, hydrate them in the browser, avoid mismatches, and fetch per-visitor parts of a cached page with server islands.
 ---
 
 An island is an interactive part of a server-rendered page: a counter, a search box, a product configurator. The server renders it to HTML like the rest of the page and marks it. In the browser, the WebAssembly bundle finds the marked parts and makes only those interactive. Everything outside the islands stays plain HTML and costs nothing.
@@ -186,6 +186,40 @@ A `Seo` inside an island's view is merged into the page's head on the server lik
 ## Islands are independent
 
 Each island has its own states, created when it hydrates, and lives as long as the page. Two islands cannot share a state. If two parts of the page must react to each other (a filter and a list), make them one island. For data that should survive a page load, use the browser storage from an [effect](../state/#effects).
+
+## Server islands: personal parts of a cached page
+
+Islands bring **code** to a static page. Server islands bring **per-visitor HTML** to it: the cart in the header, the avatar, "Logged in as Ada", prices for the visitor's country. With them, the page itself is the same for everyone, so a CDN can cache it and serve it instantly, and only the small personal parts are rendered for each visitor, after the page has loaded. This is Astro's server islands (`server:defer`) and the dynamic holes of Next.js's Partial Prerendering.
+
+```rust
+use active::prelude::*;
+use active::server_island;
+
+fn site_header() -> Element {
+    header()
+        .child(a().href("/").text("Shop"))
+        // The fallback: what the cached page shows, and what stays if the request fails.
+        .child(server_island("/fragments/cart", a().href("/cart").text("Cart")))
+}
+```
+
+The server writes the fallback inside an `<active-server-island data-src="/fragments/cart">` element. Once the page is parsed, a small inline script fetches `/fragments/cart` and replaces the element with the HTML it returns. No WebAssembly is involved: a page with server islands only does not load the bundle.
+
+The route behind `src` renders the fragment for the visitor who asked, with their cookies. Its body is just HTML, no document: `Node::render`.
+
+```rust
+// With your server's routing: GET /fragments/cart, `Cache-Control: private, no-store`.
+fn cart_fragment(items: usize) -> String {
+    Node::from(a().href("/cart").text(format!("Cart ({items})"))).render()
+}
+```
+
+- **Same origin only.** `src` is a path of your site; the script refuses another origin, sends the visitor's cookies (`credentials: "same-origin"`) and `Accept: text/html`.
+- **The fallback is real content.** Visitors without JavaScript, crawlers, and a request that fails (network error, a status other than 2xx) keep it: make it useful, a "Cart" link rather than an empty box. While the request runs, the element carries `aria-busy="true"`.
+- **Fragments are plain HTML**: links and forms work; scripts inside do not run. Put server islands outside islands: an island is hydrated against the HTML the server sent.
+- **When**: `server_island_with(src, fallback, Hydrate::Visible)` fetches when the element scrolls into view (recommendations at the bottom of a page); `Idle`, `Media(query)` and `Interaction` work as for islands.
+- **Styling**: `<active-server-island>` is an inline element; give it `display: block` in your CSS if the fallback is a block. The fragment replaces it entirely.
+- **The script is added only when needed.** `Document::render` (and `ssr::stream`) put it in the `<head>` only when the page contains a server island. Its text never changes, so a Content-Security-Policy can allow it by hash: `active::server_island_script()` returns it (the text inside `<script>…</script>`), and `active::SERVER_ISLAND_TAG` is the element's name.
 
 ## Islands or a client-side app?
 

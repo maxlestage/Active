@@ -1,6 +1,6 @@
 ---
 title: Îlots
-description: Rendez interactives certaines parties d'une page rendue côté serveur avec des îlots WebAssembly : déclaration, props, hydratation et incohérences à éviter.
+description: Rendez interactives certaines parties d'une page rendue côté serveur avec des îlots WebAssembly : déclaration, props, hydratation, incohérences à éviter, et parties propres à chaque visiteur d'une page en cache avec les îlots serveur.
 ---
 
 Un îlot est une partie interactive d'une page rendue côté serveur : un compteur, un champ de recherche, un configurateur de produit. Le serveur le rend en HTML comme le reste de la page et le marque. Dans le navigateur, le bundle WebAssembly trouve les parties marquées et rend uniquement celles-ci interactives. Tout ce qui se trouve hors des îlots reste du HTML simple et ne coûte rien.
@@ -186,6 +186,40 @@ Un `Seo` placé dans la vue d'un îlot est fusionné dans le `<head>` de la page
 ## Les îlots sont indépendants
 
 Chaque îlot a ses propres états, créés lors de son hydratation, et vit aussi longtemps que la page. Deux îlots ne peuvent pas partager un état. Si deux parties de la page doivent réagir l'une à l'autre (un filtre et une liste), faites-en un seul îlot. Pour des données qui doivent survivre à un rechargement de page, utilisez le stockage du navigateur depuis un [effet](../state/#effets).
+
+## Îlots serveur : les parties personnelles d'une page en cache
+
+Les îlots apportent du **code** à une page statique. Les îlots serveur lui apportent du **HTML propre à chaque visiteur** : le panier dans l'en-tête, l'avatar, « Connectée en tant qu'Ada », les prix du pays du visiteur. Avec eux, la page elle-même est la même pour tout le monde, donc un CDN peut la mettre en cache et la servir instantanément, et seules les petites parties personnelles sont rendues pour chaque visiteur, une fois la page chargée. Ce sont les server islands d'Astro (`server:defer`) et les trous dynamiques du Partial Prerendering de Next.js.
+
+```rust
+use active::prelude::*;
+use active::server_island;
+
+fn site_header() -> Element {
+    header()
+        .child(a().href("/").text("Boutique"))
+        // Le repli : ce que montre la page en cache, et ce qui reste si la requête échoue.
+        .child(server_island("/fragments/cart", a().href("/cart").text("Panier")))
+}
+```
+
+Le serveur écrit le repli dans un élément `<active-server-island data-src="/fragments/cart">`. Une fois la page analysée, un petit script inline récupère `/fragments/cart` et remplace l'élément par le HTML renvoyé. Pas de WebAssembly : une page qui n'a que des îlots serveur ne charge pas le bundle.
+
+La route derrière `src` rend le fragment pour le visiteur qui le demande, avec ses cookies. Son corps est juste du HTML, sans document : `Node::render`.
+
+```rust
+// Avec le routage de votre serveur : GET /fragments/cart, `Cache-Control: private, no-store`.
+fn cart_fragment(items: usize) -> String {
+    Node::from(a().href("/cart").text(format!("Panier ({items})"))).render()
+}
+```
+
+- **Même origine uniquement.** `src` est un chemin de votre site ; le script refuse une autre origine, envoie les cookies du visiteur (`credentials: "same-origin"`) et `Accept: text/html`.
+- **Le repli est un vrai contenu.** Les visiteurs sans JavaScript, les robots et une requête qui échoue (erreur réseau, statut autre que 2xx) le gardent : rendez-le utile, un lien « Panier » plutôt qu'une boîte vide. Pendant la requête, l'élément porte `aria-busy="true"`.
+- **Les fragments sont du HTML simple** : les liens et les formulaires marchent ; les scripts qu'ils contiennent ne s'exécutent pas. Placez les îlots serveur hors des îlots : un îlot s'hydrate sur le HTML envoyé par le serveur.
+- **Quand** : `server_island_with(src, fallback, Hydrate::Visible)` charge le fragment quand l'élément arrive à l'écran (des recommandations en bas de page) ; `Idle`, `Media(query)` et `Interaction` fonctionnent comme pour les îlots.
+- **Style** : `<active-server-island>` est un élément inline ; donnez-lui `display: block` dans votre CSS si le repli est un bloc. Le fragment le remplace entièrement.
+- **Le script n'est ajouté que si nécessaire.** `Document::render` (et `ssr::stream`) ne le mettent dans le `<head>` que si la page contient un îlot serveur. Son texte ne change jamais, donc une Content-Security-Policy peut l'autoriser par son hash : `active::server_island_script()` le renvoie (le texte entre `<script>` et `</script>`), et `active::SERVER_ISLAND_TAG` est le nom de l'élément.
 
 ## Îlots ou application côté client ?
 

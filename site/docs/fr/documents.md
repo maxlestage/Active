@@ -51,6 +51,7 @@ La sortie tient sur une seule ligne de HTML. Mise en forme pour la lecture, sa s
   <link rel="preload" href="/pkg/acme_bg.wasm" as="fetch" type="application/wasm" crossorigin=""/>
   <script type="module">import init from "/pkg/acme.js";init({module_or_path:"/pkg/acme_bg.wasm"});</script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>   <!-- head, in call order -->
+  <script>(function(w,d){…})(window,document)</script>   <!-- seulement avec un server_island -->
 </head>
 <body class="page-contact">                         <!-- body_attr -->
   <main><h1>Contact</h1></main>                     <!-- your view -->
@@ -58,7 +59,7 @@ La sortie tient sur une seule ligne de HTML. Mise en forme pour la lecture, sa s
 </html>
 ```
 
-Les balises charset et viewport sont toujours écrites (`.viewport(…)` change la seconde) : chaque page est donc en UTF-8 et adaptée aux mobiles. Le petit style `active-island` empêche les conteneurs des [îlots](../islands/) d'influer sur la mise en page.
+Les balises charset et viewport sont toujours écrites (`.viewport(…)` change la seconde) : chaque page est donc en UTF-8 et adaptée aux mobiles. Le petit style `active-island` empêche les conteneurs des [îlots](../islands/) d'influer sur la mise en page. Une page dont le corps contient un [îlot serveur](../islands/#ilots-serveur-les-parties-personnelles-d-une-page-en-cache) reçoit aussi son chargeur, un court script inline dont le texte ne change jamais (`active::server_island_script()`) ; les autres pages, non.
 
 ## Le builder
 

@@ -1,6 +1,6 @@
 ---
 title: Données asynchrones et erreurs
-description: Charger des données avec resource, afficher un repli avec suspense pendant le chargement, garder les anciennes données pendant un rechargement, et remplacer une partie de la page en échec avec error_boundary.
+description: Charger des données avec resource, afficher un repli avec suspense pendant le chargement, garder les anciennes données pendant un rechargement, afficher des valeurs optimistes pendant une action, et remplacer une partie de la page en échec avec error_boundary.
 ---
 
 Les pages attendent des choses : un profil venu d'une API, des résultats de recherche, un fichier lu dans IndexedDB. `active` donne une forme à cette attente : une **ressource** contient des données chargées de façon asynchrone, **suspense** affiche un repli tant que les données d'une vue ne sont pas là, et une **error boundary** affiche autre chose quand une partie de la page échoue. Les idées viennent de Solid (`createResource`, `<Suspense>`, `<ErrorBoundary>`) et de React (Suspense, error boundaries, transitions).
@@ -45,6 +45,8 @@ fn profile(id: State<u32>) -> Element {
 | --- | --- |
 | `get()` / `with(f)` | La dernière valeur (`None` avant la première) ; la lire abonne la vue. |
 | `loading()` | Si un chargement est en cours, le premier ou un rechargement. |
+| `is_pending()` | Si un rechargement est en cours **alors qu'une valeur est affichée** (pas le premier chargement). |
+| `latest()` | La dernière valeur, gardée pendant les rechargements : comme `get()`, nommée pour les vues stale-while-revalidate. |
 | `refetch()` | Recharge avec la source actuelle : un bouton « Actualiser » ou « Réessayer ». |
 | `set(value)` | Remplace la valeur tout de suite, pour une mise à jour optimiste. |
 | `state()` | Le `State<Option<T>>` qui contient la valeur, pour un `memo` ou un `watch`. |
@@ -79,16 +81,17 @@ Sur le serveur, chaque rendu a son propre cache : les données d'un visiteur n'a
 
 ## Garder les anciennes données pendant un rechargement
 
-Pendant un rechargement, la valeur précédente reste lisible : la page continue de l'afficher au lieu de revenir à « Chargement… ». Affichez un indicateur discret avec `loading()`, comme le fait `useTransition` de React :
+Pendant un rechargement, la valeur précédente reste lisible : la page continue de l'afficher au lieu de revenir à « Chargement… » (`latest()` le dit dans le code ; `get()` fait la même chose). Affichez un indicateur discret avec `is_pending()`, comme le font `isPending` de Solid 2.0 et `useTransition` de React :
 
 ```rust
 fn results(query: State<String>) -> Element {
     let found = resource(move || query.get(), |q| async move { vec![format!("Résultat pour {q}")] });
     div()
-        .class_if("dimmed", move || found.loading())
+        .class_if("dimmed", move || found.is_pending())
+        .attr_dyn("aria-busy", move || found.loading().to_string())
         .children_dyn(move || {
             found
-                .get()
+                .latest()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|r| p().text(r).into())
@@ -96,6 +99,50 @@ fn results(query: State<String>) -> Element {
         })
 }
 ```
+
+Les deux indicateurs diffèrent au premier chargement :
+
+| | premier chargement | rechargement avec une valeur affichée |
+| --- | --- | --- |
+| `loading()` | `true` | `true` |
+| `is_pending()` | `false` (c'est le rôle de `suspense`, ou de `get().is_none()`) | `true` |
+
+Une vue dans un `suspense` n'assombrit donc jamais son propre repli : `is_pending()` n'est `true` que s'il y a quelque chose à l'écran à assombrir.
+
+## Valeurs optimistes : optimistic
+
+Un bouton « J'aime » doit compter le like tout de suite, pas après la réponse du serveur ; si la requête échoue, le compteur revient en arrière. `optimistic(state)` enveloppe le `State` qui contient la vraie valeur ; `run(change, action)` applique tout de suite un changement **provisoire** et lance l'action, un future. Tant qu'elle tourne, l'`Optimistic` se lit comme la vraie valeur avec le changement ; quand elle se termine, réussie ou non, le changement est abandonné. C'est `useOptimistic` de React 19 et `createOptimistic` de Solid 2.0.
+
+```rust
+async fn like(post: u32) -> Result<u32, String> {
+    // Dans le navigateur : gloo-net, reqwest ou le fetch de web-sys.
+    Ok(42)
+}
+
+fn like_button(post: u32, likes: State<u32>) -> Element {
+    let shown = optimistic(likes);
+    button()
+        .on_click(move |_| {
+            shown.run(|n| *n += 1, async move {
+                // L'action écrit la valeur confirmée ; en cas d'échec, rien à défaire.
+                if let Ok(n) = like(post).await
+                    && likes.is_alive()
+                {
+                    likes.set(n);
+                }
+            })
+        })
+        .class_if("saving", move || shown.is_pending())
+        .text_dyn(move || format!("♥ {}", shown.get()))
+}
+```
+
+- `get()` / `with(f)` : la valeur à afficher, la vraie avec les changements provisoires. `is_pending()` : une action tourne. `state()` : le vrai `State`.
+- Le changement est une closure, rejouée sur la vraie valeur chaque fois qu'elle change pendant l'action : un like ajouté pendant que le compteur se recharge reste ajouté. Plusieurs actions peuvent se chevaucher ; chacune abandonne son propre changement.
+- Les dernières écritures de l'action et la fin de son changement sont faites ensemble (un seul `batch`) : la vue ne montre jamais le like compté deux fois. Un future déjà terminé ne montre jamais son changement.
+- Appelez `run` depuis un gestionnaire d'événement : dans le navigateur, le future tourne sur la boucle d'événements, comme un `use_mutation`.
+
+Pour les données de [`use_query`](#requetes-partagees-use-query-et-use-mutation), le cache a ses propres mises à jour optimistes, partagées par tous les composants qui affichent la clé : `set_query_data(key, value)` ou `Query::set` avant `mutation.mutate(input)`, puis `invalidates` recharge la vérité. `optimistic` en est la petite version générale, pour n'importe quel `State`.
 
 ## suspense
 

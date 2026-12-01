@@ -1,6 +1,6 @@
 ---
 title: Eventos y formularios
-description: Gestiona clics, escritura, teclas y envíos de formularios con on, on_click y on_input, crea formularios controlados y accede al DOM con on_mount y web-sys.
+description: Gestiona clics, escritura, teclas y envíos de formularios con on, on_click y on_input, crea formularios controlados, abre diálogos y popovers sin código y accede al DOM con on_mount y web-sys.
 ---
 
 Los manejadores de eventos hacen interactiva una vista: un clic actualiza un estado, escribir filtra una lista, enviar un formulario manda datos. Los manejadores son closures de Rust que se conectan con `.on(...)`. Se ejecutan en el navegador una vez que la vista está [hidratada](../islands/) o [montada](../client-app/); en el servidor se aceptan y se ignoran, así que el mismo componente compila para ambos lados.
@@ -37,6 +37,7 @@ Un manejador es cualquier closure `Fn(Event)`. Como es `Fn` (puede ejecutarse mu
 | `e.stop_propagation()` | impide que el evento llegue a los listeners de los elementos padre |
 | `e.checked()` | si la casilla o el botón de radio que disparó el evento está marcado (`false` en otro caso) |
 | `e.current_target()` | el elemento al que está conectado el listener, como `Option<Dom>` |
+| `e.command()` | el comando de un evento `command`: `"show-modal"`, `"--rotate"`… (`""` si no; ver [los comandos](#dialogos-y-popovers-sin-codigo-los-comandos)) |
 | `e.raw()` | el `web_sys::Event` subyacente (solo con la feature `client`) |
 
 `Dom` es `web_sys::Element` en el navegador y un marcador de posición vacío en el servidor, donde `current_target()` devuelve `None`.
@@ -217,6 +218,77 @@ fn chat() -> Element {
 }
 ```
 
+## Diálogos y popovers sin código: los comandos
+
+Abrir un diálogo, un menú o un tooltip necesitaba un script. Los navegadores ahora lo hacen solo con HTML: un botón con `commandfor` y `command` actúa sobre el elemento cuyo id nombra, y un elemento con `popover` se muestra encima de la página y se cierra con Escape o con un clic fuera. Estos **invoker commands** y **popovers** son Baseline en todos los navegadores principales (Chrome 135, Firefox 144, Safari 26.2): una página renderizada en el servidor los obtiene sin ningún script, antes de que cargue el WebAssembly y sin él. `active` escribe los atributos con métodos tipados:
+
+```rust
+use active::prelude::*;
+
+fn delete_file() -> Element {
+    div()
+        .child(button().command_for("confirm", Command::ShowModal).text("Eliminar…"))
+        .child(
+            dialog()
+                .id("confirm")
+                .child(p().text("¿Eliminar este archivo?"))
+                .child(
+                    form()
+                        .attr("method", "post")
+                        .attr("action", "/files/7/delete")
+                        .child(button().text("Eliminar")),
+                )
+                .child(button().command_for("confirm", Command::Close).text("Cancelar")),
+        )
+}
+
+fn menu() -> Element {
+    nav()
+        .child(button().command_for("menu", Command::TogglePopover).text("Menú"))
+        .child(
+            ul().id("menu")
+                .popover(Popover::Auto)
+                .child(li().child(a().href("/docs").text("Docs"))),
+        )
+}
+```
+
+| `Command` | `command` | Sobre |
+| --- | --- | --- |
+| `ShowModal` | `show-modal` | un `<dialog>`: lo abre como modal (la página de detrás queda inerte, el foco entra y luego vuelve) |
+| `Close` | `close` | un `<dialog>`: lo cierra |
+| `RequestClose` | `request-close` | un `<dialog>`: le pide que se cierre, lanzando antes un evento `cancel` cancelable, como Escape |
+| `TogglePopover`, `ShowPopover`, `HidePopover` | `toggle-popover`, `show-popover`, `hide-popover` | un popover |
+| `Command::custom("--nombre")` | `--nombre` | cualquier elemento: el navegador solo lanza un evento `command` (ver más abajo) |
+
+| `Popover` | `popover` | Comportamiento |
+| --- | --- | --- |
+| `Auto` | `auto` | cierre ligero: un clic fuera o Escape lo cierra, y abrir otro popover `auto` lo cierra (menús, selectores) |
+| `Manual` | `manual` | se abre y se cierra solo con sus botones o con tu código (toasts, paneles) |
+| `Hint` | `hint` | un tooltip: cierre ligero, pero abrirlo deja abiertos los popovers `auto` (los navegadores sin `hint` lo tratan como `manual`) |
+
+Los comandos propios empiezan por `--` (los navegadores ignoran cualquier otro comando desconocido, así que `active` hace panic al construir la vista en lugar de entregar un botón que no hace nada). En el navegador, el destino recibe un evento `command`: gestiónalo con `on_command` y lee el comando con `e.command()`:
+
+```rust
+use active::prelude::*;
+
+fn photo() -> Element {
+    let angle = use_state(0);
+    div()
+        .child(button().command_for("photo", Command::custom("--rotate")).text("Girar"))
+        .child(
+            img()
+                .id("photo")
+                .attr("src", "/cat.jpg")
+                .attr("alt", "Un gato")
+                .on_command(Command::custom("--rotate"), move |_| angle.update(|a| *a += 90))
+                .style_dyn("rotate", move || format!("{}deg", angle.get())),
+        )
+}
+```
+
+`on_command` también ve los comandos integrados, antes de que actúe el navegador: `e.prevent_default()` los cancela (mantener un diálogo abierto mientras un formulario tiene cambios sin guardar). Los ids y los nombres de comando se escapan como cualquier atributo. El botón y su destino deben estar en la misma página; un comando propio necesita que el destino esté hidratado (en una isla o una aplicación del lado del cliente), los integrados no necesitan nada.
+
 ## Acceder al DOM
 
 ### on_mount
@@ -304,7 +376,7 @@ Esto requiere `wasm-bindgen-futures = "0.4"` y las features `Response` y `Window
 ## Validación y resultados asíncronos
 
 - Para comprobar campos (obligatorio, email, longitud…) y mostrar un error por campo, ver [Formularios y validación](../forms/).
-- Para cargar datos, mostrar un respaldo mientras cargan y gestionar los fallos, prefiere `resource`, `suspense` y `error_boundary` a los futures escritos a mano: ver [Datos asíncronos y errores](../async-data/).
+- Para cargar datos, mostrar un respaldo mientras cargan y gestionar los fallos, prefiere `resource`, `suspense` y `error_boundary` a los futures escritos a mano, y `optimistic` para mostrar el resultado de una acción antes de su confirmación: ver [Datos asíncronos y errores](../async-data/).
 
 ## Enlaces
 

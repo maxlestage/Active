@@ -1,6 +1,6 @@
 ---
 title: Si vienes de otros frameworks
-description: Cómo se llaman en active las funciones de React, Svelte, Solid, Angular, Qwik, Astro, Next.js, Nuxt, TanStack Query y SWR, de Suspense, las error boundaries y la caché de consultas a las transiciones, las view transitions, la validación de formularios y la hidratación de islas.
+description: Cómo se llaman en active las funciones de React, Svelte, Solid, Angular, Qwik, Astro, Next.js, Nuxt, TanStack Query y SWR, de Suspense, las error boundaries, la caché de consultas, los valores optimistas y las islas de servidor a las transiciones, las view transitions, la validación de formularios y la hidratación de islas.
 ---
 
 `active` toma las ideas que mejor funcionan en cada framework front-end y les da una API de Rust coherente. Si vienes de Vue, lee primero [Si vienes de Vue](../from-vue/); esta página hace la correspondencia con los demás frameworks.
@@ -15,6 +15,7 @@ description: Cómo se llaman en active las funciones de React, Svelte, Solid, An
 | `useContext`, `<Provider>` | `use_context::<T>()`, `provide(value, \|\| view)` |
 | `<Suspense fallback>` | `suspense(fallback, \|\| view)` con [recursos](../async-data/) |
 | `useTransition` (mantener la interfaz anterior mientras carga) | `Resource::loading()`: el valor anterior sigue visible durante una recarga |
+| `useOptimistic` (React 19) | `optimistic(state).run(change, action)`: el cambio se muestra mientras dura la acción ([valores optimistas](../async-data/#valores-optimistas-optimistic)) |
 | `useQuery` de TanStack Query, `useSWR` de SWR | `use_query(key, fetch)`: una petición y un valor por clave, recargado en segundo plano ([consultas compartidas](../async-data/#consultas-compartidas-use-query-y-use-mutation)) |
 | `useMutation` e `invalidateQueries` | `use_mutation(send).invalidates(prefix)`, `invalidate(prefix)`; actualizaciones optimistas con `set_query_data` / `Query::set` |
 | error boundaries | `error_boundary(view, fallback)`; los componentes devuelven `Result` |
@@ -31,6 +32,7 @@ La gran diferencia: no hay re-renderizado. Una función de componente se ejecuta
 | --- | --- |
 | `let count = $state(0)` | `let count = use_state(0)` |
 | `$derived` | `memo(move \|\| …)` |
+| `$derived` modificable (Svelte 5) | `linked(move \|\| …)`: un estado que se puede `set`, recalculado cuando cambia su fuente ([linked](../state/#un-valor-derivado-que-se-puede-cambiar-linked)) |
 | `$effect` | `effect(move \|\| …)` |
 | stores (`writable`) | un `State` (o un struct de estados) compartido con `provide` |
 | `bind:value` | `bind_value(state)` |
@@ -51,6 +53,8 @@ Solid es el pariente más cercano: reactividad de grano fino, sin DOM virtual.
 | `createMemo` | `memo` |
 | `createEffect` | `effect` |
 | `createResource` | `resource(source, fetch)` |
+| `isPending`, `latest` (Solid 2.0) | `Resource::is_pending()` (una recarga detrás de un valor ya mostrado), `Resource::latest()` |
+| `createOptimistic` (Solid 2.0) | `optimistic(state)` |
 | `<Suspense>` | `suspense(fallback, view)` |
 | `<ErrorBoundary>` | `error_boundary(view, fallback)` |
 | `batch` | `batch` |
@@ -67,6 +71,7 @@ Solid es el pariente más cercano: reactividad de grano fino, sin DOM virtual.
 | Angular | active |
 | --- | --- |
 | signals, `computed`, `effect` | `use_state`, `memo`, `effect` |
+| `linkedSignal` | `linked(move \|\| …)` |
 | inyección de dependencias | `provide` / `use_context` (un struct de estados o de servicios) |
 | formularios reactivos y validadores | [`active::forms`](../forms/): `Form`, `Field`, `required`, `email`, `rule`… |
 | guardas de ruta (`canActivate`) | `before_navigate(\|to\| …)` que devuelve `Navigation::Redirect` |
@@ -86,6 +91,7 @@ Los dos envían primero HTML y el mínimo JavaScript posible. `active` hace lo m
 | la resumabilidad de Qwik (código cargado al interactuar) | `island_with(…, Hydrate::Interaction)` |
 | `<ClientRouter />` (view transitions) | `Document::view_transitions()` ([enrutamiento](../routing/#cambios-de-pagina-animados-view-transitions)) |
 | content collections | Markdown leído y renderizado por el servidor ([Vitesse](../vitesse/)) |
+| server islands (`server:defer`) | `server_island(src, fallback)`: HTML propio de cada visitante, pedido después de cargar la página ([islas de servidor](../islands/#islas-de-servidor-las-partes-personales-de-una-pagina-en-cache)) |
 
 Ver [Islas](../islands/) para los detalles.
 
@@ -102,7 +108,19 @@ Ver [Islas](../islands/) para los detalles.
 | `getServerSideProps`, `useFetch` | el servidor carga los datos y renderiza la página; `resource` en el navegador |
 | view transitions (`viewTransition`) | `Document::view_transitions()`, o `active::set_view_transitions(true)` en una aplicación del lado del cliente |
 | exportación estática | [sitios estáticos](../static-site/) |
+| Partial Prerendering (un esqueleto estático con huecos dinámicos) | una página cacheable con `server_island(src, fallback)` para las partes personales |
 
 ## Lit y los Web Components
 
 Una isla se renderiza como un elemento `<active-island>` con sus props en un atributo, parecido a un custom element, y funciona en cualquier página, la produzca lo que la produzca. Usa `el("my-widget")` para renderizar cualquier custom element, con atributos e hijos, y `on("my-event", …)` para escuchar sus eventos personalizados.
+
+## El propio HTML
+
+Parte de la interactividad ya no necesita ningún framework. Los invoker commands y los popovers, Baseline en todos los navegadores principales desde Chrome 135, Firefox 144 y Safari 26.2, abren diálogos, menús y tooltips solo con HTML; `active` los escribe con métodos tipados ([los comandos](../events/#dialogos-y-popovers-sin-codigo-los-comandos)):
+
+| HTML | active |
+| --- | --- |
+| `<button commandfor="d" command="show-modal">` | `button().command_for("d", Command::ShowModal)` |
+| `command="--rotate"` y el evento `command` | `Command::custom("--rotate")`, `.on_command(Command::custom("--rotate"), …)`, `e.command()` |
+| `popover="auto"`, `"manual"`, `"hint"` | `.popover(Popover::Auto)`, `Popover::Manual`, `Popover::Hint` |
+| `<dialog>` | `dialog()` |

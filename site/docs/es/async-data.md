@@ -1,6 +1,6 @@
 ---
 title: Datos asíncronos y errores
-description: Cargar datos con resource, mostrar un respaldo con suspense mientras cargan, conservar los datos anteriores durante una recarga y sustituir una parte de la página que falla con error_boundary.
+description: Cargar datos con resource, mostrar un respaldo con suspense mientras cargan, conservar los datos anteriores durante una recarga, mostrar valores optimistas durante una acción y sustituir una parte de la página que falla con error_boundary.
 ---
 
 Las páginas esperan cosas: un perfil desde una API, resultados de búsqueda, un archivo leído de IndexedDB. `active` da forma a esa espera: un **recurso** contiene datos cargados de forma asíncrona, **suspense** muestra un respaldo hasta que los datos de una vista están listos, y una **error boundary** muestra otra cosa cuando una parte de la página falla. Las ideas vienen de Solid (`createResource`, `<Suspense>`, `<ErrorBoundary>`) y de React (Suspense, error boundaries, transiciones).
@@ -45,6 +45,8 @@ fn profile(id: State<u32>) -> Element {
 | --- | --- |
 | `get()` / `with(f)` | El último valor (`None` antes del primero); leerlo suscribe la vista. |
 | `loading()` | Si hay una carga en curso, la primera o una recarga. |
+| `is_pending()` | Si hay una recarga en curso **mientras se muestra un valor** (no la primera carga). |
+| `latest()` | El último valor, conservado durante las recargas: igual que `get()`, con un nombre para las vistas stale-while-revalidate. |
 | `refetch()` | Vuelve a cargar con la fuente actual: un botón «Actualizar» o «Reintentar». |
 | `set(value)` | Sustituye el valor de inmediato, para una actualización optimista. |
 | `state()` | El `State<Option<T>>` que contiene el valor, para un `memo` o un `watch`. |
@@ -79,16 +81,17 @@ En el servidor, cada renderizado tiene su propia caché: los datos de un visitan
 
 ## Conservar los datos anteriores durante una recarga
 
-Durante una recarga, el valor anterior sigue siendo legible: la página lo sigue mostrando en lugar de volver a «Cargando…». Muestra un indicador discreto con `loading()`, como hace `useTransition` de React:
+Durante una recarga, el valor anterior sigue siendo legible: la página lo sigue mostrando en lugar de volver a «Cargando…» (`latest()` lo dice en el código; `get()` hace lo mismo). Muestra un indicador discreto con `is_pending()`, como hacen `isPending` de Solid 2.0 y `useTransition` de React:
 
 ```rust
 fn results(query: State<String>) -> Element {
     let found = resource(move || query.get(), |q| async move { vec![format!("Resultado para {q}")] });
     div()
-        .class_if("dimmed", move || found.loading())
+        .class_if("dimmed", move || found.is_pending())
+        .attr_dyn("aria-busy", move || found.loading().to_string())
         .children_dyn(move || {
             found
-                .get()
+                .latest()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|r| p().text(r).into())
@@ -96,6 +99,50 @@ fn results(query: State<String>) -> Element {
         })
 }
 ```
+
+Los dos indicadores difieren en la primera carga:
+
+| | primera carga | recarga con un valor mostrado |
+| --- | --- | --- |
+| `loading()` | `true` | `true` |
+| `is_pending()` | `false` (es el papel de `suspense`, o de `get().is_none()`) | `true` |
+
+Así, una vista dentro de un `suspense` nunca atenúa su propio respaldo: `is_pending()` solo es `true` cuando hay algo en pantalla que atenuar.
+
+## Valores optimistas: optimistic
+
+Un botón «Me gusta» debe contar el like al instante, no después de la respuesta del servidor; si la petición falla, el contador vuelve atrás. `optimistic(state)` envuelve el `State` que contiene el valor real; `run(change, action)` aplica al instante un cambio **provisional** y lanza la acción, un future. Mientras se ejecuta, el `Optimistic` se lee como el valor real con el cambio; cuando termina, con éxito o no, el cambio se descarta. Es `useOptimistic` de React 19 y `createOptimistic` de Solid 2.0.
+
+```rust
+async fn like(post: u32) -> Result<u32, String> {
+    // En el navegador: gloo-net, reqwest o el fetch de web-sys.
+    Ok(42)
+}
+
+fn like_button(post: u32, likes: State<u32>) -> Element {
+    let shown = optimistic(likes);
+    button()
+        .on_click(move |_| {
+            shown.run(|n| *n += 1, async move {
+                // La acción escribe el valor confirmado; si falla, no hay nada que deshacer.
+                if let Ok(n) = like(post).await
+                    && likes.is_alive()
+                {
+                    likes.set(n);
+                }
+            })
+        })
+        .class_if("saving", move || shown.is_pending())
+        .text_dyn(move || format!("♥ {}", shown.get()))
+}
+```
+
+- `get()` / `with(f)`: el valor que se muestra, el real con los cambios provisionales. `is_pending()`: hay una acción en curso. `state()`: el `State` real.
+- El cambio es una closure, que se vuelve a aplicar sobre el valor real cada vez que cambia durante la acción: un like añadido mientras el contador se recarga sigue añadido. Varias acciones pueden solaparse; cada una descarta su propio cambio.
+- Las últimas escrituras de la acción y el fin de su cambio se hacen juntos (un solo `batch`): la vista nunca muestra el like contado dos veces. Un future ya terminado nunca muestra su cambio.
+- Llama a `run` desde un manejador de eventos: en el navegador el future se ejecuta en el bucle de eventos, como un `use_mutation`.
+
+Para los datos de [`use_query`](#consultas-compartidas-use-query-y-use-mutation), la caché tiene sus propias actualizaciones optimistas, compartidas por todos los componentes que muestran la clave: `set_query_data(key, value)` o `Query::set` antes de `mutation.mutate(input)`, y luego `invalidates` recarga la verdad. `optimistic` es la versión pequeña y general, para cualquier `State`.
 
 ## suspense
 

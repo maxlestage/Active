@@ -51,6 +51,7 @@ The output is a single line of HTML. Laid out for reading, its structure is alwa
   <link rel="preload" href="/pkg/acme_bg.wasm" as="fetch" type="application/wasm" crossorigin=""/>
   <script type="module">import init from "/pkg/acme.js";init({module_or_path:"/pkg/acme_bg.wasm"});</script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>   <!-- head, in call order -->
+  <script>(function(w,d){…})(window,document)</script>   <!-- only with a server_island -->
 </head>
 <body class="page-contact">                         <!-- body_attr -->
   <main><h1>Contact</h1></main>                     <!-- your view -->
@@ -58,7 +59,7 @@ The output is a single line of HTML. Laid out for reading, its structure is alwa
 </html>
 ```
 
-The charset and viewport tags are always written (`.viewport(…)` changes the latter), so every page is UTF-8 and mobile-friendly. The small `active-island` style keeps [island](../islands/) wrappers out of the layout.
+The charset and viewport tags are always written (`.viewport(…)` changes the latter), so every page is UTF-8 and mobile-friendly. The small `active-island` style keeps [island](../islands/) wrappers out of the layout. A page whose body has a [server island](../islands/#server-islands-personal-parts-of-a-cached-page) also gets its loader, a short inline script whose text never changes (`active::server_island_script()`); other pages do not.
 
 ## The builder
 
