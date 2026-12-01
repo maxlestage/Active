@@ -1,6 +1,8 @@
-//! Full HTML pages: `<head>` with merged SEO tags, stylesheets and the WebAssembly loader.
+//! Full HTML pages: `<head>` with merged SEO tags, stylesheets, the WebAssembly loader and,
+//! for pages with server islands, their loader.
 
 use crate::escape::escape_into;
+use crate::island::{SERVER_ISLAND_OPEN, server_island_loader};
 use crate::seo::{Seo, write_merged};
 use crate::view::{Node, Str, collect_seo, render_collecting_seo, static_seo};
 
@@ -186,8 +188,12 @@ impl Document {
             if static_seo(&self.body, &mut layers) {
                 // Every `Seo` is known before rendering: one pass, one buffer.
                 let mut out = String::with_capacity(4096);
-                self.write_head(&layers, &mut out);
+                let head_end = self.write_head(&layers, &mut out);
+                let body_start = out.len();
                 self.body.render_into(&mut out);
+                if out[body_start..].contains(SERVER_ISLAND_OPEN) {
+                    out.insert_str(head_end, &server_island_loader());
+                }
                 out.push_str("</body></html>");
                 out
             } else {
@@ -197,7 +203,10 @@ impl Document {
                 let found = render_collecting_seo(&self.body, &mut body);
                 let layers: Vec<&Seo> = std::iter::once(&self.seo).chain(&found).collect();
                 let mut out = String::with_capacity(body.len() + 2048);
-                self.write_head(&layers, &mut out);
+                let head_end = self.write_head(&layers, &mut out);
+                if body.contains(SERVER_ISLAND_OPEN) {
+                    out.insert_str(head_end, &server_island_loader());
+                }
                 out.push_str(&body);
                 out.push_str("</body></html>");
                 out
@@ -206,8 +215,8 @@ impl Document {
     }
 
     /// Everything before the body's content: doctype, `<head>` with the SEO `layers`
-    /// merged, `<body …>`.
-    fn write_head(&self, layers: &[&Seo], out: &mut String) {
+    /// merged, `<body …>`. Returns where `</head>` starts.
+    fn write_head(&self, layers: &[&Seo], out: &mut String) -> usize {
         out.push_str("<!DOCTYPE html><html");
         if let Some(lang) = &self.lang {
             attr(out, "lang", lang);
@@ -247,11 +256,13 @@ impl Document {
         for html in &self.head {
             out.push_str(html);
         }
+        let head_end = out.len();
         out.push_str("</head><body");
         for (name, value) in &self.body_attrs {
             attr(out, name, value);
         }
         out.push('>');
+        head_end
     }
 }
 
@@ -422,6 +433,56 @@ mod tests {
         assert!(
             cover.contains(r#"content="width=device-width, initial-scale=1, viewport-fit=cover""#)
         );
+    }
+
+    #[test]
+    fn the_server_island_loader_is_added_only_to_pages_that_need_it() {
+        use crate::{Hydrate, server_island, server_island_script, server_island_with};
+        let loader = format!("<script>{}</script>", server_island_script());
+        let plain = Document::new(p().text("<active-server-island>")).render();
+        assert!(
+            !plain.contains("__activeServerIslands"),
+            "escaped text is no island"
+        );
+        let page = Document::new(div().child(server_island(
+            "/fragments/cart?x=1&y=\"2\"",
+            p().text("Cart"),
+        )))
+        .head("<meta name=\"theme-color\" content=\"#000\">")
+        .render();
+        assert_eq!(page.matches(&loader).count(), 1);
+        assert!(page.contains(&format!("content=\"#000\">{loader}</head><body>")));
+        assert!(page.contains(r#"<active-server-island data-src="/fragments/cart?x=1&amp;y=&quot;2&quot;"><p>Cart</p></active-server-island>"#));
+        // Found in dynamic regions too, with its trigger.
+        let shown = crate::use_state(true);
+        let dynamic = Document::new(div().children_dyn(move || {
+            if shown.get() {
+                vec![server_island_with("/f", "…", Hydrate::Idle)]
+            } else {
+                vec![]
+            }
+        }))
+        .render();
+        assert_eq!(dynamic.matches(&loader).count(), 1);
+        assert!(dynamic.contains(r#"data-src="/f" data-load="idle">…</active-server-island>"#));
+        // No WebAssembly loader is asked for: the tag is not an island's.
+        assert!(!dynamic.contains("<active-island"));
+    }
+
+    #[test]
+    fn the_server_island_script_is_inline_safe_and_fetches_politely() {
+        let js = crate::server_island_script();
+        assert!(!js.contains("</") && !js.contains("<!--"));
+        for needed in [
+            r#"credentials:"same-origin""#,
+            r#"Accept:"text/html""#,
+            "u.origin!==location.origin",
+            "aria-busy",
+            "active-server-island[data-src]",
+        ] {
+            assert!(js.contains(needed), "{needed}");
+        }
+        assert!(js.starts_with("(function(") && js.ends_with(")(window,document)"));
     }
 
     #[test]

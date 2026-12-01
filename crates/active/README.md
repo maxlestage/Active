@@ -43,7 +43,13 @@ in the style of React hooks. Then ship them the way your project needs:
   (Solid); `before_navigate` guards and redirects navigations, and the back button restores
   the scroll position (Vue Router, Next); `Element::transition` plays enter/leave classes
   (Vue, Svelte); `active::forms` validates fields with rules and per-field errors (Angular);
-  `portal` renders a dialog at the end of `body` (Vue's Teleport).
+  `portal` renders a dialog at the end of `body` (Vue's Teleport); `linked` is a state
+  computed from a source that can also be written (Angular's `linkedSignal`, Svelte 5);
+  `Resource::is_pending` tells a reload behind the value shown from the first load (Solid
+  2.0); `optimistic` shows the result of an action until it settles (React 19's
+  `useOptimistic`, Solid 2.0); `server_island` fetches per-visitor HTML into a cacheable page
+  (Astro's server islands, Next's Partial Prerendering); `command_for` and `popover` open
+  dialogs and popovers with HTML invoker commands, no script.
 - **Streaming and full-stack routing**: `active::ssr::stream` sends the page at once and each
   `suspense` boundary as its data arrives (React 18), `ssr::resource` sends loaded values with
   the HTML so hydration does not load them again (Next, Nuxt); `Routes::layout`, `nest`,

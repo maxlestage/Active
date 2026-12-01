@@ -54,8 +54,40 @@ impl<T: 'static> Resource<T> {
     /// Whether a load is in progress: the first one, or a reload after the source changed or
     /// [`refetch`](Resource::refetch). The previous value stays readable meanwhile, so a view
     /// can keep showing it, dimmed, while the next one loads (React's `useTransition`).
+    /// [`is_pending`](Resource::is_pending) leaves the first load out.
     pub fn loading(self) -> bool {
         self.loading.get()
+    }
+
+    /// The latest value, kept while the next one loads: Solid 2.0's `latest`. The same as
+    /// [`get`](Resource::get), which never goes back to `None` once a value arrived; the
+    /// name says it where a view shows stale-while-revalidate data on purpose.
+    pub fn latest(self) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.value.get()
+    }
+
+    /// Whether a reload is running **while a value is shown**: a source that changed, a
+    /// [`refetch`](Resource::refetch). Solid 2.0's `isPending`.
+    ///
+    /// `false` during the first load, which [`suspense`] covers with its fallback (or check
+    /// `get().is_none()`): use it for the discreet signs of an update, a dimmed list, a small
+    /// spinner next to the title, without hiding what is already there.
+    ///
+    /// ```
+    /// use active::{html::*, resource, use_state};
+    ///
+    /// let query = use_state(String::from("rust"));
+    /// let found = resource(move || query.get(), |q| async move { vec![format!("About {q}")] });
+    /// let list = ul()
+    ///     .class_if("dimmed", move || found.is_pending())
+    ///     .attr_dyn("aria-busy", move || found.is_pending().to_string());
+    /// assert!(!found.is_pending());
+    /// ```
+    pub fn is_pending(self) -> bool {
+        self.loading.get() && self.value.with(Option::is_some)
     }
 
     /// Loads again with the current source (a "Retry" or "Refresh" button).
@@ -409,6 +441,45 @@ mod tests {
         assert_eq!((calls.get(), r.get(), r.loading()), (2, Some(1), true));
         next.borrow().clone().unwrap().resolve(2);
         assert_eq!((r.get(), r.loading()), (Some(2), false));
+    }
+
+    #[test]
+    fn is_pending_means_a_reload_behind_a_value_already_shown() {
+        let id = use_state(1);
+        let next: Rc<RefCell<Option<Later<u32>>>> = Rc::default();
+        let n = next.clone();
+        let r = resource(
+            move || id.get(),
+            move |_| {
+                let later = Later::default();
+                *n.borrow_mut() = Some(later.clone());
+                later
+            },
+        );
+        let resolve = |v| next.borrow().clone().unwrap().resolve(v);
+        // The first load: loading, not pending (suspense's job).
+        assert_eq!(
+            (r.loading(), r.is_pending(), r.latest()),
+            (true, false, None)
+        );
+        resolve(10);
+        assert_eq!(
+            (r.loading(), r.is_pending(), r.latest()),
+            (false, false, Some(10))
+        );
+        // A reload keeps the value: pending.
+        id.set(2);
+        assert_eq!(
+            (r.loading(), r.is_pending(), r.latest()),
+            (true, true, Some(10))
+        );
+        assert_eq!(r.get(), Some(10));
+        resolve(20);
+        assert_eq!((r.is_pending(), r.latest()), (false, Some(20)));
+        r.refetch();
+        assert!(r.is_pending());
+        resolve(30);
+        assert_eq!((r.is_pending(), r.get()), (false, Some(30)));
     }
 
     #[test]

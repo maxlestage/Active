@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+Five ideas from the JavaScript frameworks of 2025–2026, the Active way: plain functions and
+builder methods, no macro, no new dependency.
+
+- `linked(source)`: a state computed from `source` that can also be written, and goes back
+  to the computed value when a state `source` reads changes (Angular's `linkedSignal`,
+  Svelte 5's writable `$derived`). It returns a plain `State<T>`. The latest change wins: a
+  write made after the source changed is kept even if nothing read the state in between
+  (writing a state computed by a memo first brings it up to date, in one batch). On the
+  server it starts with `source()`.
+- `Resource::is_pending()`: a reload is running while a value is shown (`false` during the
+  first load, which `suspense` covers), and `Resource::latest()`, the value kept during
+  reloads (Solid 2.0's `isPending` and `latest`). `get()` and `loading()` are unchanged.
+- `optimistic(state)` and `Optimistic::run(change, action)`: a tentative change shown while
+  an action (a future) runs, dropped when it settles or fails, replayed on the real value
+  if it changes meanwhile; the action's last writes and the removal of the change are made
+  in one batch (React 19's `useOptimistic`, Solid 2.0's `createOptimistic`). Separate from
+  the query cache's optimistic updates (`set_query_data`), which stay as they are.
+- Server islands: `server_island(src, fallback)` and `server_island_with(src, fallback,
+  Hydrate::…)` write `<active-server-island data-src="…">fallback</active-server-island>`;
+  a small inline script, with no WebAssembly, fetches `src` (same origin,
+  `credentials: "same-origin"`, `Accept: text/html`) once the page is parsed, or when idle,
+  visible, on a media query or at the first interaction, and replaces the element with the
+  HTML returned; the fallback stays on failure, and the element carries `aria-busy="true"`
+  while loading (Astro's server islands, Next.js's Partial Prerendering). `Document::render` and
+  `ssr::stream` add the script only to pages that have a server island;
+  `server_island_script()` returns its text, always the same, for a CSP hash, and
+  `SERVER_ISLAND_TAG` the element's name. Pages without server islands are byte for byte
+  the same.
+- Invoker commands and popovers, Baseline in every major browser (Chrome 135, Firefox 144,
+  Safari 26.2): `Element::command_for(id, Command::ShowModal)` writes `commandfor` and
+  `command` (`ShowModal`, `Close`, `RequestClose`, `TogglePopover`, `ShowPopover`,
+  `HidePopover`, `Command::custom("--name")`, which must start with `--`),
+  `Element::popover(Popover::Auto | Manual | Hint)` the `popover` attribute, and
+  `Element::on_command(command, handler)` / `Event::command()` handle the `command` event in
+  the browser. Dialogs, menus and tooltips work in server-rendered pages with no script.
+
 ## 0.3.4
 
 Faster server-side rendering of classes and faster reactive updates, same output and same

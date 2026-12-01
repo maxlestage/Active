@@ -208,6 +208,8 @@ pub fn stream(build: impl FnOnce() -> Document) -> Stream {
     let ((document, capture), page) = scope(|| with_capture(start, build));
     let ((html, mut capture), rendering) = scope(|| with_capture(capture, || document.render()));
     let mut shell = html.strip_suffix(END).unwrap_or(&html).to_string();
+    // `Document::render` added the loader of server islands if the shell has one.
+    let server_islands = shell.contains(crate::island::SERVER_ISLAND_OPEN);
     if !capture.boundaries.is_empty() {
         shell.push_str("<style>active-suspense{display:contents}</style>");
         shell.push_str(SWAP);
@@ -218,6 +220,7 @@ pub fn stream(build: impl FnOnce() -> Document) -> Stream {
             capture,
             owners: vec![page, rendering],
             shell: Some(shell),
+            server_islands,
             _hold: hold,
         }),
     }
@@ -238,7 +241,20 @@ struct Inner {
     capture: Capture,
     owners: Vec<Scope>,
     shell: Option<String>,
+    /// The loader of server islands was sent.
+    server_islands: bool,
     _hold: ReleaseHold,
+}
+
+impl Inner {
+    /// Puts the loader of server islands before the first chunk that has one, if the shell
+    /// had none.
+    fn add_server_island_loader(&mut self, chunk: &mut String) {
+        if !self.server_islands && chunk.contains(crate::island::SERVER_ISLAND_OPEN) {
+            self.server_islands = true;
+            chunk.insert_str(0, &crate::island::server_island_loader());
+        }
+    }
 }
 
 impl std::fmt::Debug for Stream {
@@ -292,6 +308,7 @@ impl Stream {
         });
         inner.capture = capture;
         let mut chunk = chunk;
+        inner.add_server_island_loader(&mut chunk);
         if done {
             chunk.push_str(&data_scripts(&mut inner.capture));
             chunk.push_str(END);
@@ -624,5 +641,42 @@ mod tests {
             before,
             "its states are released"
         );
+    }
+
+    #[test]
+    fn a_server_island_streamed_later_brings_its_loader_once() {
+        let data = Later::<String>::default();
+        let d = data.clone();
+        let mut page = stream(move || {
+            Document::new(main().child(suspense(p().text("Loading"), move || {
+                let user = resource("user", || (), move |()| d.clone());
+                crate::view::fragment([
+                    Node::from(p().text_dyn(move || user.get().unwrap_or_default())),
+                    crate::server_island("/fragments/cart", "Cart"),
+                    crate::server_island("/fragments/me", "Me"),
+                ])
+            })))
+        });
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(Some(shell)) = page.poll_chunk(&mut cx) else {
+            panic!("shell");
+        };
+        assert!(!shell.contains("__activeServerIslands"));
+        data.resolve("Ada".into());
+        let Poll::Ready(Some(last)) = page.poll_chunk(&mut cx) else {
+            panic!("content");
+        };
+        let loader = format!("<script>{}</script>", crate::server_island_script());
+        assert!(last.starts_with(&loader), "{last}");
+        assert_eq!(last.matches(&loader).count(), 1);
+        assert!(last.contains(
+            r#"<active-server-island data-src="/fragments/me">Me</active-server-island>"#
+        ));
+
+        // In the shell: the document's loader, not a second one.
+        let whole = stream(|| Document::new(crate::server_island("/fragments/cart", "Cart")))
+            .now_or_never_all();
+        assert_eq!(whole.matches(&loader).count(), 1);
+        assert!(whole.contains(&format!("{loader}</head>")));
     }
 }

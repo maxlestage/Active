@@ -15,6 +15,7 @@ extern crate parry3d as parry;
 
 mod boundary;
 mod cache;
+mod command;
 mod context;
 mod data;
 pub mod debug;
@@ -25,6 +26,7 @@ mod event;
 pub mod forms;
 pub mod i18n;
 mod island;
+mod optimistic;
 pub mod physics;
 pub mod pwa;
 mod reactive;
@@ -47,14 +49,19 @@ pub use cache::{
     Mutation, Query, QueryClient, QueryOptions, invalidate, set_query_data, use_mutation,
     use_query, use_query_with,
 };
+pub use command::{Command, Popover};
 pub use context::{expect_context, provide, use_context};
 pub use data::Data;
 pub use document::{Document, Prefetch};
 pub use event::{Dom, Event};
-pub use island::{Hydrate, IslandFn, island, island_with};
+pub use island::{
+    Hydrate, IslandFn, SERVER_ISLAND_TAG, island, island_with, server_island, server_island_script,
+    server_island_with,
+};
+pub use optimistic::{Optimistic, optimistic};
 pub use reactive::{
-    Scope, State, Watcher, batch, effect, memo, on_cleanup, scope, untrack, use_state, watch,
-    watch_immediate,
+    Scope, State, Watcher, batch, effect, linked, memo, on_cleanup, scope, untrack, use_state,
+    watch, watch_immediate,
 };
 pub use resource::{Resource, resource, suspense};
 pub use router::{
@@ -77,9 +84,10 @@ pub use client::{
 pub mod prelude {
     pub use crate::html::*;
     pub use crate::{
-        Document, Element, Event, Node, Seo, State, effect, el, expect_context, fragment,
-        fragment_dyn, indexed, island, keyed, match_path, memo, on_cleanup, provide, switch, text,
-        text_dyn, untrack, use_context, use_mutation, use_query, use_state, watch, watch_immediate,
+        Command, Document, Element, Event, Node, Popover, Seo, State, effect, el, expect_context,
+        fragment, fragment_dyn, indexed, island, keyed, linked, match_path, memo, on_cleanup,
+        optimistic, provide, server_island, switch, text, text_dyn, untrack, use_context,
+        use_mutation, use_query, use_state, watch, watch_immediate,
     };
     #[cfg(feature = "client")]
     pub use crate::{location, navigate, query_param};

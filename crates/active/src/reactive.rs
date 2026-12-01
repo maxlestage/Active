@@ -148,11 +148,19 @@ impl Runtime {
     }
 
     fn cell(&self, key: Key) -> Rc<RefCell<Box<dyn Any>>> {
+        self.cell_to_write(key).0
+    }
+
+    /// [`cell`](Runtime::cell), and whether a memo (or a [`linked`] state) computes it.
+    fn cell_to_write(&self, key: Key) -> (Rc<RefCell<Box<dyn Any>>>, bool) {
         let mut states = self.states.borrow_mut();
         match states.get_mut(key.index) {
             Some(slot) if slot.version == key.version => {
                 slot.used = self.renders.get();
-                slot.value.clone().expect("live state")
+                (
+                    slot.value.clone().expect("live state"),
+                    slot.derived_by.is_some(),
+                )
             }
             _ => panic!(
                 "active: this state was disposed (its owner re-rendered or the server render finished)"
@@ -657,7 +665,20 @@ impl<T: 'static> State<T> {
     /// Changes the value in place and re-runs the effects that read it (once the running
     /// effect, if any, has finished).
     pub fn update(self, f: impl FnOnce(&mut T)) {
-        let cell = RUNTIME.with(|rt| rt.cell(self.key));
+        let (cell, derived) = RUNTIME.with(|rt| rt.cell_to_write(self.key));
+        if derived {
+            // A `linked` state (or a memo) whose source changed since it was last read is
+            // reset first, so that this write, the latest, wins; one propagation for both.
+            batch(|| {
+                RUNTIME.with(|rt| rt.pull(self.key));
+                self.write(&cell, f);
+            });
+        } else {
+            self.write(&cell, f);
+        }
+    }
+
+    fn write(self, cell: &RefCell<Box<dyn Any>>, f: impl FnOnce(&mut T)) {
         {
             let mut value = cell.try_borrow_mut().unwrap_or_else(|_| {
                 panic!("active: a state was updated while being read or updated")
@@ -708,6 +729,48 @@ pub fn effect(f: impl Fn() + 'static) {
 ///
 /// On the server, effects do not run: the memo keeps the value computed when it was created.
 pub fn memo<T: Clone + PartialEq + 'static>(f: impl Fn() -> T + 'static) -> State<T> {
+    derived(f)
+}
+
+/// A state computed from `source` that can also be written, and goes back to the computed
+/// value whenever what `source` reads changes: Angular's `linkedSignal`, Svelte 5's writable
+/// `$derived`.
+///
+/// Use it for a choice that depends on other data: the selected option of a list (the first
+/// one until the visitor picks another, the first one again when the list changes), the
+/// quantity of a product (1 again on another product), the page of a search (1 again on a
+/// new query), a draft initialised from what was saved.
+///
+/// It returns a plain [`State`]: read it with `get` / `with`, change it with `set` /
+/// `update`. A write wins until a state read by `source` changes; then the state takes the
+/// new computed value, and readers are notified only if it differs (`PartialEq`), like a
+/// [`memo`]. The latest of the two always wins: a write made after the source changed, even
+/// before anything read the state, is kept.
+///
+/// ```
+/// use active::{linked, use_state};
+///
+/// let options = use_state(vec!["Small", "Medium", "Large"]);
+/// let selected = linked(move || options.with(|o| o[0]));
+/// assert_eq!(selected.get(), "Small");
+///
+/// selected.set("Large"); // the visitor's choice
+/// assert_eq!(selected.get(), "Large");
+///
+/// options.set(vec!["S", "M"]); // another product: back to its first option
+/// # #[cfg(feature = "client")]
+/// assert_eq!(selected.get(), "S");
+/// ```
+///
+/// On the server, effects do not run: the state starts with the computed value and keeps
+/// what is written to it, like a [`use_state`].
+pub fn linked<T: PartialEq + 'static>(source: impl Fn() -> T + 'static) -> State<T> {
+    derived(source)
+}
+
+/// A [`memo`] or a [`linked`] state: a state set to `f()` again whenever what `f` reads
+/// changes (and its value differs).
+fn derived<T: PartialEq + 'static>(f: impl Fn() -> T + 'static) -> State<T> {
     #[cfg(not(any(feature = "client", test)))]
     {
         use_state(untrack(&f))
@@ -1380,6 +1443,55 @@ mod tests {
         n.set(1);
         n.set(2);
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_linked_state_can_be_written_and_resets_when_its_source_changes() {
+        let options = use_state(vec!["a", "b", "c"]);
+        let selected = linked(move || options.with(|o| o[0]));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        effect(move || log.borrow_mut().push(selected.get()));
+        assert_eq!(selected.get(), "a");
+        selected.set("c");
+        assert_eq!(selected.get(), "c");
+        // A write that does not touch the source keeps the choice.
+        selected.update(|s| *s = "b");
+        options.set(vec!["x", "y"]);
+        assert_eq!(selected.get(), "x");
+        selected.set("y");
+        assert_eq!(*seen.borrow(), ["a", "c", "b", "x", "y"]);
+        // Same computed value as the current one: nothing to notify.
+        options.set(vec!["y", "z"]);
+        assert_eq!(seen.borrow().len(), 5);
+    }
+
+    #[test]
+    fn a_write_after_the_source_changed_wins_even_before_any_read() {
+        let product = use_state(1);
+        let quantity = linked(move || {
+            product.get();
+            1
+        });
+        quantity.set(4);
+        product.set(2); // nothing reads `quantity`: its reset waits for the next access
+        quantity.set(3);
+        assert_eq!(quantity.get(), 3);
+        product.set(3);
+        assert_eq!(quantity.get(), 1);
+        // The reset and the write notify a reader once.
+        let runs = Rc::new(Cell::new(0));
+        let r = runs.clone();
+        effect(move || {
+            quantity.get();
+            r.set(r.get() + 1);
+        });
+        quantity.set(5);
+        batch(|| {
+            product.set(4);
+            quantity.update(|q| *q += 1);
+        });
+        assert_eq!((quantity.get(), runs.get()), (2, 3));
     }
 
     #[test]

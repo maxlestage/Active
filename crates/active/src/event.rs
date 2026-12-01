@@ -96,6 +96,20 @@ impl Event {
         String::new()
     }
 
+    /// The command of a `command` event (`"show-modal"`, `"--rotate"`…), sent by a button
+    /// with [`command_for`](crate::Element::command_for); empty for any other event, and on
+    /// the server. See [`on_command`](crate::Element::on_command).
+    pub fn command(&self) -> String {
+        #[cfg(feature = "client")]
+        if let Some(command) = js_sys::Reflect::get(&self.raw, &"command".into())
+            .ok()
+            .and_then(|v| v.as_string())
+        {
+            return command;
+        }
+        String::new()
+    }
+
     /// The element the listener is attached to.
     pub fn current_target(&self) -> Option<Dom> {
         #[cfg(feature = "client")]

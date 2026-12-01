@@ -1,8 +1,11 @@
 //! Islands: the interactive parts of a page. The server renders them like any view and
 //! marks them; the browser hydrates only them, so static content ships no code.
+//!
+//! Server islands are the other way round: the parts of a page rendered **per visitor**,
+//! fetched as HTML after the page loads, so that the rest of the page can be cached.
 
 use crate::escape::escape_into;
-use crate::view::{Node, Str};
+use crate::view::{Node, Str, el};
 
 /// A component that can become an island: it builds its view from a props string, the same
 /// way on the server and in the browser.
@@ -84,7 +87,8 @@ pub enum Hydrate {
 }
 
 impl Hydrate {
-    /// The `data-hydrate` attribute, `None` for [`Hydrate::Load`].
+    /// The `data-hydrate` attribute of an island (`data-load` of a server island), `None`
+    /// for [`Hydrate::Load`].
     fn attribute(&self) -> Option<String> {
         match self {
             Hydrate::Load => None,
@@ -127,4 +131,101 @@ pub fn island_with(
         view,
         hydrate: when,
     }))
+}
+
+/// The tag name of the element written by [`server_island`]. It does not start with
+/// `active-island`: a page with server islands only needs no WebAssembly.
+pub const SERVER_ISLAND_TAG: &str = "active-server-island";
+
+/// How [`Document`](crate::Document) finds a server island in a page's HTML.
+pub(crate) const SERVER_ISLAND_OPEN: &str = "<active-server-island";
+
+/// The loader of server islands (see [`server_island_script`]).
+const SERVER_ISLAND_JS: &str = r##"(function(w,d){if(w.__activeServerIslands)return;w.__activeServerIslands=1;var load=function(e){if(e.__activeLoad)return;e.__activeLoad=1;var u;try{u=new URL(e.getAttribute("data-src"),location.href)}catch(x){return}if(u.origin!==location.origin)return;e.setAttribute("aria-busy","true");fetch(u,{credentials:"same-origin",mode:"same-origin",headers:{Accept:"text/html"}}).then(function(r){if(!r.ok)throw r.status;return r.text()}).then(function(h){var t=d.createElement("template");t.innerHTML=h;e.replaceWith(t.content)}).catch(function(){e.removeAttribute("aria-busy")})},start=function(e){var m=e.getAttribute("data-load")||"",f=function(){load(e)};if(m==="idle")(w.requestIdleCallback||function(c){setTimeout(c,200)})(f);else if(m==="visible"&&w.IntersectionObserver){var o=new IntersectionObserver(function(n){n.forEach(function(x){if(x.isIntersecting){o.disconnect();f()}})});o.observe(e)}else if(m.indexOf("media:")===0){var q=w.matchMedia(m.slice(6)),c=function(){if(q.matches){q.removeEventListener("change",c);f()}};q.addEventListener("change",c);c()}else if(m==="interaction")["pointerover","focusin","touchstart"].forEach(function(n){e.addEventListener(n,f,{once:true,passive:true})});else f()},all=function(){d.querySelectorAll("active-server-island[data-src]").forEach(start)};d.readyState==="loading"?d.addEventListener("DOMContentLoaded",all):all()})(window,document)"##;
+
+/// The JavaScript that loads the [`server_island`]s of a page: the text of an inline
+/// `<script>` (without the tags), always the same, so that a Content-Security-Policy can
+/// allow it by its hash.
+///
+/// [`Document::render`](crate::Document::render) and [`ssr::stream`](crate::ssr::stream)
+/// add `<script>{server_island_script()}</script>` to the `<head>` by themselves when the
+/// page has a server island, and only then. A page written without [`Document`](crate::Document)
+/// adds it itself. Running it twice does nothing more.
+///
+/// Once the page is parsed, it fetches the `data-src` of each server island (same origin
+/// only, with the visitor's cookies, `Accept: text/html`), at the moment chosen by its
+/// [`Hydrate`] value, and replaces the element with the HTML received. The element
+/// carries `aria-busy="true"` while the request runs; when the request fails (network
+/// error, status other than 2xx), the fallback stays. Scripts in the fragment do not run.
+pub fn server_island_script() -> &'static str {
+    SERVER_ISLAND_JS
+}
+
+/// `<script>` + [`server_island_script`] + `</script>`.
+pub(crate) fn server_island_loader() -> String {
+    format!("<script>{SERVER_ISLAND_JS}</script>")
+}
+
+/// A part of the page rendered per visitor, fetched from `src` after the page has loaded:
+/// Astro's server islands (`server:defer`), the dynamic holes of Next.js's Partial
+/// Prerendering.
+///
+/// The server writes `fallback` in an `<active-server-island data-src="…">` element; once
+/// the page is parsed, a small inline script (no WebAssembly) fetches `src` and replaces
+/// the element with the HTML it returns. The page itself is then the same for every
+/// visitor and can be cached by a CDN, while the personal parts — the cart, the avatar,
+/// "Logged in as…" — are rendered for each one by the route behind `src`. Render that
+/// route's body with [`Node::render`]: just the fragment's HTML, no document.
+///
+/// - `src` is a path of the same site (`/fragments/cart`); another origin is never
+///   fetched, and the fallback stays.
+/// - The fallback is what visitors without JavaScript, crawlers and a failed request get:
+///   make it useful (a "Cart" link rather than an empty box). While the request runs, the
+///   element carries `aria-busy="true"`.
+/// - The fragment can contain links, forms, and anything plain HTML does; its scripts do
+///   not run. Place server islands outside [`island`]s: the browser hydrates islands
+///   against the HTML the server sent.
+///
+/// [`Document`](crate::Document) adds the loading script only to pages that have a server
+/// island (see [`server_island_script`]).
+///
+/// ```
+/// use active::{html::*, server_island, Node};
+///
+/// let header = header()
+///     .child(a().href("/").text("Shop"))
+///     .child(server_island("/fragments/cart", a().href("/cart").text("Cart")));
+/// assert_eq!(
+///     Node::from(header).render(),
+///     r#"<header><a href="/">Shop</a><active-server-island data-src="/fragments/cart"><a href="/cart">Cart</a></active-server-island></header>"#
+/// );
+///
+/// // The route behind `/fragments/cart`, for the visitor who asked:
+/// let fragment = Node::from(a().href("/cart").text("Cart (3)")).render();
+/// ```
+pub fn server_island(src: impl Into<Str>, fallback: impl Into<Node>) -> Node {
+    server_island_with(src, fallback, Hydrate::Load)
+}
+
+/// Like [`server_island`], fetched when `when` says: [`Hydrate::Idle`] once the browser is
+/// idle, [`Hydrate::Visible`] when the element scrolls into view (recommendations at the
+/// bottom of a page), [`Hydrate::Media`] while a media query matches,
+/// [`Hydrate::Interaction`] at the first pointer over it, touch or focus. The same values
+/// as for [`island_with`], read by the loading script from a `data-load` attribute.
+///
+/// ```
+/// use active::{html::*, server_island_with, Hydrate};
+///
+/// let html = server_island_with("/fragments/recommended", p().text("Recommended for you"), Hydrate::Visible).render();
+/// assert_eq!(
+///     html,
+///     r#"<active-server-island data-src="/fragments/recommended" data-load="visible"><p>Recommended for you</p></active-server-island>"#
+/// );
+/// ```
+pub fn server_island_with(src: impl Into<Str>, fallback: impl Into<Node>, when: Hydrate) -> Node {
+    let mut element = el(SERVER_ISLAND_TAG).attr("data-src", src);
+    if let Some(when) = when.attribute() {
+        element = element.attr("data-load", when);
+    }
+    element.child(fallback).into()
 }
