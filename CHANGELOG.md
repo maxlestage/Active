@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 Five ideas from the JavaScript frameworks of 2025–2026, the Active way: plain functions and
 builder methods, no macro, no new dependency.
